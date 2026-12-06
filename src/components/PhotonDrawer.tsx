@@ -5,6 +5,7 @@ import { criticalImpactParameter, type PhotonResult } from '../physics/relativit
 import type { LiveMetrics } from '../scene/BlackHoleEngine'
 import { DrawerTitle, RangeField } from './InstrumentControls'
 import { FullTelemetry } from './Telemetry'
+import type { ProbeClock } from './TimeDilationClock'
 
 export interface RayEntry {
   id: number
@@ -24,6 +25,7 @@ interface Props {
   rays: RayEntry[]
   settings: PhysicalSettings
   metrics: LiveMetrics
+  clock: ProbeClock
 }
 export function PhotonDrawer({
   tab,
@@ -36,6 +38,7 @@ export function PhotonDrawer({
   rays,
   settings,
   metrics,
+  clock,
 }: Props) {
   return (
     <section className="drawer glass lab-drawer" aria-label="Laboratorio de fotones y telemetría">
@@ -52,7 +55,7 @@ export function PhotonDrawer({
       </div>
       <div className="drawer-scroll">
         {tab === 'telemetria' ? (
-          <FullTelemetry settings={settings} metrics={metrics} />
+          <FullTelemetry settings={settings} metrics={metrics} clock={clock} />
         ) : (
           <>
             <RangeField

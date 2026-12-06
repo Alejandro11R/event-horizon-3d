@@ -106,8 +106,8 @@ layout(location=1) out vec4 secondDisk;
 layout(location=2) out vec4 thirdDisk;
 layout(location=3) out vec4 skyAndJet;
 ${cameraRay}
-uniform float uHorizon, uIsco, uOuter, uSpin, uLensing, uJets;
-uniform int uSteps;
+uniform float uHorizon, uIsco, uOuter, uSpin, uLensing, uJets, uDoppler, uDensity;
+uniform int uSteps, uVisionMode;
 ${noiseField}
 ${stellarField}
 
@@ -131,12 +131,21 @@ vec4 volumeMoment(vec3 q, vec3 sight) {
 vec4 finishColumn(vec4 k) {
   return vec4(k.xy / max(k.z, EPS), k.z, k.w / max(k.z, EPS));
 }
+// Sustituto didáctico de la emisión milimétrica de un flujo compacto y ópticamente delgado.
+float radioColumn(vec4 k) {
+  if (k.z < EPS) return 0.0;
+  float r = max(length(k.xy), uHorizon + EPS);
+  float beta = min(0.73, sqrt(0.5 / (r - uHorizon)));
+  float boost = sqrt(1.0-beta*beta) / max(1.0-beta*k.w, EPS);
+  float compact = exp(-max(0.0,r-uIsco)*0.70);
+  return (1.0-exp(-3.5*k.z)) * compact * mix(1.0, boost*boost, uDoppler);
+}
 void main() {
   vec3 p = uCameraPos;
   vec3 v = viewRay(vUv);
   vec4 c0 = vec4(0.0), c1 = vec4(0.0), c2 = vec4(0.0);
   float escapeR = max(length(p) + 3.0, 42.0);
-  float jetLight = 0.0, jetMoment = 0.0, coronaPath = 0.0;
+  float jetLight = 0.0, jetMoment = 0.0, coronaPath = 0.0, radioPath = 0.0;
   bool inside = false, captured = false;
   int layer = -1;
   float stepScale = 150.0 / max(float(uSteps), 1.0);
@@ -162,6 +171,14 @@ void main() {
     if (r<3.5 && uLensing>0.5) {
       float shell = (0.5*(r+nextR)-1.62)*2.8;
       coronaPath += ds * exp(-shell*shell);
+    }
+    if (uVisionMode == 1 && r < 6.0) {
+      vec3 mid = 0.5*(p+nextP);
+      float radius = max(length(mid),EPS);
+      float shell = (radius-max(2.15,0.82*uIsco))/0.75;
+      float latitude = mid.y/radius;
+      float los = dot(vec3(mid.z,0.0,-mid.x)/max(length(mid.xz),EPS),-unitVector(v+nextV));
+      radioPath += ds * exp(-shell*shell) * (1.0-0.32*latitude*latitude) * (1.0+0.62*uDoppler*los);
     }
     float dy = dp.y;
     float boundHeight = 0.032+0.039*max(length(p.xz),length(nextP.xz));
@@ -208,12 +225,54 @@ void main() {
   secondDisk = finishColumn(c1);
   thirdDisk = finishColumn(c2);
   float jetY = jetMoment / max(jetLight, EPS);
-  vec3 sky = captured ? vec3(0.0) : deepSpace(unitVector(v));
-  // El largo del camino por la corona ópticamente delgada revela la separatriz.
   float ring = smoothstep(2.6,8.8,coronaPath);
-  sky += ring*ring * vec3(0.79,0.33,0.075);
+  vec3 sky;
+  if (uVisionMode == 1) {
+    float disk = radioColumn(firstDisk) + radioColumn(secondDisk) + radioColumn(thirdDisk);
+    // Los rayos capturados sólo recogen la emisión de primer plano.
+    float halo = (1.0-exp(-0.48*radioPath)) * (captured ? 0.12 : 1.0);
+    sky = vec3((0.28*disk + 1.05*halo) * uDensity + 0.12*jetLight);
+  } else {
+    sky = captured ? vec3(0.0) : deepSpace(unitVector(v));
+    sky += ring*ring * vec3(0.79,0.33,0.075);
+  }
   float packedData = 1.0 + 4.0*floor(jetY*32.0) + float(clamp(layer+1,0,3)) + min(jetLight*0.125,0.999);
   skyAndJet = vec4(sky, captured ? -packedData : packedData);
+}`
+
+// Pirámide de intensidad independiente del canal alfa que codifica captura y profundidad.
+export const radioIntensityFragment = /* glsl */ `
+precision highp float;
+in vec2 vUv;
+out vec4 intensity;
+uniform sampler2D uSky;
+void main() {
+  vec2 offset = 0.5 / vec2(textureSize(uSky,0));
+  float sum = texture(uSky,vUv+offset).r + texture(uSky,vUv-offset).r
+    + texture(uSky,vUv+vec2(offset.x,-offset.y)).r + texture(uSky,vUv+vec2(-offset.x,offset.y)).r;
+  intensity = vec4(0.25*sum,0.0,0.0,1.0);
+}`
+
+// Convolución angular con un haz gaussiano elíptico. La integral se guarda al cambiar de vista.
+export const radioBeamFragment = /* glsl */ `
+precision highp float;
+in vec2 vUv;
+out vec4 beam;
+uniform sampler2D uIntensity;
+uniform vec2 uBeamStep;
+void main() {
+  float flux = 0.0, norm = 0.0;
+  vec2 footprint = uBeamStep * vec2(textureSize(uIntensity,0));
+  float mip = log2(max(1.0,min(footprint.x,footprint.y)));
+  for (int y=-4; y<=4; y++) {
+    for (int x=-4; x<=4; x++) {
+      vec2 tap = 0.75*vec2(float(x),float(y));
+      float weight = exp(-dot(tap,tap)/3.92);
+      flux += weight * textureLod(uIntensity,vUv+tap*uBeamStep,mip).r;
+      norm += weight;
+    }
+  }
+  beam = vec4(flux/norm,0.0,0.0,1.0);
 }`
 
 export const displayVertex = /* glsl */ `
@@ -232,6 +291,27 @@ ${noiseField}
 uniform sampler2D uPlasma;
 uniform mat4 uViewProjection;
 uniform float uTime, uHorizon, uIsco, uOuter, uDensity, uTemperature, uDoppler;
+uniform int uVisionMode;
+uniform sampler2D uRadio;
+// Los colores de las dos escalas se definen en sRGB y se componen en luz lineal.
+vec3 linearColor(vec3 srgb) {
+  return mix(srgb / 12.92, pow((srgb + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), srgb));
+}
+vec3 shiftPalette(float g) {
+  vec3 red = vec3(0.957,0.247,0.369), yellow = vec3(1.0,0.820,0.400);
+  vec3 green = vec3(0.204,0.827,0.600), blue = vec3(0.220,0.741,0.973);
+  vec3 indigo = vec3(0.173,0.255,0.710);
+  vec3 c = mix(red,yellow,smoothstep(0.38,0.72,g));
+  c = mix(c,green,smoothstep(0.72,1.0,g));
+  c = mix(c,blue,smoothstep(1.0,1.22,g));
+  return linearColor(mix(c,indigo,smoothstep(1.22,1.60,g)));
+}
+vec3 radioImage(vec2 uv) {
+  float intensity = 1.0-exp(-2.6*texture2D(uRadio,uv).r);
+  vec3 orange = vec3(1.0,0.478,0.094), gold = vec3(1.0,0.820,0.400);
+  vec3 hue = mix(vec3(0.93,0.24,0.055),orange,smoothstep(0.08,0.64,intensity));
+  return linearColor(mix(hue,gold,smoothstep(0.55,0.98,intensity)) * intensity);
+}
 // Radiancia espectral de Planck en tres bandas, normalizada para la pantalla.
 vec3 blackbody(float kelvin) {
   float t = clamp(kelvin, 850.0, 30000.0);
@@ -254,9 +334,13 @@ vec4 diskEmission(vec4 sampleM) {
   float column = sampleM.z / max(height,EPS);
   float opacity = 1.0-exp(-uDensity*column*rim*edge*0.57*(0.6+structure));
   float beta = clamp(sqrt(max(0.5 / max(r-uHorizon, EPS),EPS)),0.0,0.73);
-  float g = sqrt(max(1.0-beta*beta,EPS)) / max(1.0-beta*sampleM.w,EPS)
-    * sqrt(max(1.0-uHorizon/r,EPS));
-  g = mix(1.0, g, uDoppler);
+  float doppler = sqrt(max(1.0-beta*beta,EPS)) / max(1.0-beta*sampleM.w,EPS);
+  float gravity = sqrt(max(1.0-uHorizon/r,EPS));
+  if (uVisionMode == 2) {
+    float coverage = smoothstep(0.0,0.16,opacity);
+    return vec4(shiftPalette(gravity * mix(1.0,doppler,uDoppler)) * coverage, coverage);
+  }
+  float g = mix(1.0, gravity*doppler, uDoppler);
   float innerFlux = max(0.0,1.0-sqrt(max(uIsco/r,EPS)));
   float thermal = uTemperature * power(r/max(uIsco+1.1,2.7),-0.75)*power(innerFlux,0.25);
   vec3 spectrum = blackbody(thermal*g*(0.83+0.32*structure));
@@ -271,17 +355,21 @@ void main() {
   float data = max(abs(transfer.w)-1.0,0.0);
   int layers = int(mod(floor(data),4.0));
   bool captured = transfer.w < 0.0;
-  vec3 color = transfer.rgb;
+  vec3 color = uVisionMode == 2 ? vec3(0.002,0.003,0.005) : transfer.rgb;
   float jetLight = fract(data)*8.0;
-  if (jetLight > EPS) {
+  if (uVisionMode == 0 && jetLight > EPS) {
     float h = floor(data/4.0)/32.0;
     float streak = fbm(vec3(h*2.1-uTime*0.85, jetLight*9.0, h*0.38));
     color += jetLight * (0.35+2.2*streak) * vec3(0.14,0.65,1.5);
   }
-  vec4 c;
-  if (layers>2) { c=diskEmission(texture2D(uTertiary,vUv)); color=c.rgb+(1.0-c.a)*color; }
-  if (layers>1) { c=diskEmission(texture2D(uSecondary,vUv)); color=c.rgb+(1.0-c.a)*color; }
-  if (layers>0) { c=diskEmission(texture2D(uPrimary,vUv)); color=c.rgb+(1.0-c.a)*color; }
+  if (uVisionMode == 1) {
+    color = radioImage(vUv);
+  } else {
+    vec4 c;
+    if (layers>2) { c=diskEmission(texture2D(uTertiary,vUv)); color=c.rgb+(1.0-c.a)*color; }
+    if (layers>1) { c=diskEmission(texture2D(uSecondary,vUv)); color=c.rgb+(1.0-c.a)*color; }
+    if (layers>0) { c=diskEmission(texture2D(uPrimary,vUv)); color=c.rgb+(1.0-c.a)*color; }
+  }
   gl_FragDepth = 1.0;
   if (captured) {
     // Profundidad óptica de la sombra en el plano de máxima aproximación.
@@ -291,6 +379,8 @@ void main() {
     gl_FragDepth = clamp(0.5 + 0.5*clip.z/max(clip.w,EPS),0.0,1.0);
   }
   gl_FragColor = vec4(color,1.0);
-  #include <tonemapping_fragment>
+  if (uVisionMode == 0) {
+    #include <tonemapping_fragment>
+  }
   #include <colorspace_fragment>
 }`

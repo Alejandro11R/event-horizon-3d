@@ -1,4 +1,15 @@
-import { Activity, ChevronDown, Grid2X2, Gauge, Layers3, Maximize, Orbit, ScanLine } from 'lucide-react'
+import {
+  Activity,
+  ChevronDown,
+  Grid2X2,
+  Gauge,
+  Layers3,
+  Maximize,
+  Orbit,
+  Route,
+  ScanLine,
+  Share2,
+} from 'lucide-react'
 import { PRESETS, QUALITY, type Quality } from '../data/presets'
 
 interface Props {
@@ -16,6 +27,9 @@ interface Props {
   fps: number
   paused: boolean
   online: boolean
+  tourOpen: boolean
+  tour: () => void
+  share: () => void
 }
 export function TopBar(p: Props) {
   const toggles = [
@@ -31,10 +45,20 @@ export function TopBar(p: Props) {
           <div className="brand-name" aria-label="EVENT//HORIZON 3D">
             EVENT<span>//</span>HORIZON <b>3D</b>
           </div>
-          <div className="brand-sub">Observatorio relativista</div>
+          <div className="brand-sub">Museo relativista</div>
         </div>
       </div>
       <div className="top-tools">
+        <button
+          id="tour-trigger"
+          className="tour-trigger"
+          aria-expanded={p.tourOpen}
+          aria-controls={p.tourOpen ? 'guided-tour' : undefined}
+          onClick={p.tour}
+        >
+          <Route size={16} />
+          Recorrido guiado
+        </button>
         <label className="menu-select preset-menu" title="Seleccionar escenario">
           <Layers3 size={15} />
           <span>Escenarios</span>
@@ -69,6 +93,15 @@ export function TopBar(p: Props) {
         </nav>
       </div>
       <div className="top-status">
+        <button
+          className="share-button"
+          title="Compartir vista"
+          aria-label="Compartir vista"
+          onClick={p.share}
+        >
+          <Share2 size={15} />
+          <span>Compartir vista</span>
+        </button>
         <span className="fps-pill" title="Fotogramas renderizados por segundo">
           <Activity size={13} />
           {p.online && !p.paused && p.fps > 0 ? p.fps : '—'} <small>FPS</small>

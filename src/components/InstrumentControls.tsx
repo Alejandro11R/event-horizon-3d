@@ -1,6 +1,24 @@
 import { useId, type CSSProperties, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 
+export function ScientificText({ text }: { text: string }) {
+  return text.split(/(b_c|r_ISCO)/).map((part, i) => {
+    if (part === 'b_c')
+      return (
+        <span key={i}>
+          b<sub>c</sub>
+        </span>
+      )
+    if (part === 'r_ISCO')
+      return (
+        <span key={i}>
+          r<sub>ISCO</sub>
+        </span>
+      )
+    return part
+  })
+}
+
 interface RangeProps {
   label: string
   value: number

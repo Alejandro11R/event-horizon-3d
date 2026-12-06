@@ -5,6 +5,23 @@ export const QUALITY = {
   Ultra: { steps: 210, dpr: 2 },
 } as const
 export type Quality = keyof typeof QUALITY
+export type VisionMode = 0 | 1 | 2
+export interface CameraView {
+  distance: number
+  inclination: number
+  azimuth: number
+}
+export const LIMITS = {
+  mass: [10, 10 ** 10.2],
+  spin: [0, 0.998],
+  inclination: [1, 179],
+  distance: [7.5, 72],
+  azimuth: [-180, 180],
+  density: [0, 2.5],
+  temperature: [2500, 20000],
+  exposure: [0.35, 2],
+  speed: [0, 3],
+} as const
 export interface PhysicalSettings {
   mass: number
   spin: number
@@ -17,9 +34,11 @@ export interface PhysicalSettings {
   lensing: boolean
   jets: boolean
   bloom: boolean
+  visionMode: VisionMode
 }
+export type PresetId = 'gargantua' | 'sagitario' | 'm87' | 'schwarzschild' | 'laboratorio'
 export interface Preset {
-  id: string
+  id: PresetId
   name: string
   category: string
   description: string
@@ -43,6 +62,7 @@ const base: PhysicalSettings = {
   lensing: true,
   jets: false,
   bloom: true,
+  visionMode: 0,
 }
 export const PRESETS: readonly Preset[] = [
   {
@@ -60,7 +80,7 @@ export const PRESETS: readonly Preset[] = [
   },
   {
     id: 'sagitario',
-    name: 'Sagittarius A*',
+    name: 'Sagitario A*',
     category: 'Centro galáctico',
     description: 'El agujero negro que ocupa el centro de la Vía Láctea.',
     color: '#ee8e72',
@@ -111,3 +131,7 @@ export const PRESETS: readonly Preset[] = [
     roll: 0,
   },
 ]
+
+export function presetCamera(preset: Preset): CameraView {
+  return { distance: preset.distance, inclination: preset.settings.inclination, azimuth: 0 }
+}

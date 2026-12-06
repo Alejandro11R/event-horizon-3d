@@ -3,3 +3,4 @@ dist/
 .vite/
 coverage/
 *.local
+.codex-tasks/pass2-result.md

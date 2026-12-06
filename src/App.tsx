@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Aperture,
+  Check,
   ChevronRight,
   Focus,
   Keyboard,
@@ -11,8 +12,19 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Waypoints,
+  X,
 } from 'lucide-react'
-import { PRESETS, type PhysicalSettings, type Quality } from './data/presets'
+import {
+  PRESETS,
+  presetCamera,
+  type CameraView,
+  type PhysicalSettings,
+  type Preset,
+  type Quality,
+} from './data/presets'
+import { guidedTour } from './data/guidedTour'
+import { copySceneUrl, parseSceneUrl, serializeSceneUrl } from './data/sceneUrl'
+import type { AnnotationId } from './data/annotationsInfo'
 import { numberEs, scientific } from './data/numbers'
 import { criticalImpactParameter, integratePhotonGeodesic } from './physics/relativity'
 import { lensFan } from './physics/photonFan'
@@ -22,9 +34,11 @@ import { PresetShelf } from './components/PresetShelf'
 import { PhysicalDrawer, type SetPhysical } from './components/PhysicalDrawer'
 import { PhotonDrawer, type LabTab, type RayEntry } from './components/PhotonDrawer'
 import { TelemetryCard } from './components/Telemetry'
-import { AnnotationOverlay, Orientation } from './components/StageInstruments'
+import { AnnotationOverlay, Orientation, ScienceCard } from './components/StageInstruments'
+import { GuidedTour } from './components/GuidedTour'
+import { useProbeClock } from './components/TimeDilationClock'
+import { RadioReference, ThermalLegend, VisionControl } from './components/VisionControl'
 
-const initial = PRESETS[0]
 const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
 type Drawer = 'fisica' | LabTab | null
 type EngineStatus = 'iniciando' | 'activo' | 'estatico'
@@ -40,12 +54,13 @@ function calculateRay(b: number, s: PhysicalSettings) {
 }
 
 export default function App() {
-  const [index, setIndex] = useState(0),
+  const [initial] = useState(() => parseSceneUrl(window.location.search))
+  const [index, setIndex] = useState(() => PRESETS.indexOf(initial.preset)),
     preset = PRESETS[index]
-  const [settings, setSettings] = useState<PhysicalSettings>({ ...initial.settings })
+  const [settings, setSettings] = useState(initial.settings)
   const [quality, setQuality] = useState<Quality>('Alto')
-  const [grid, setGrid] = useState(false),
-    [annotations, setAnnotations] = useState(false),
+  const [grid, setGrid] = useState(initial.grid),
+    [annotations, setAnnotations] = useState(initial.annotations),
     [orbit, setOrbit] = useState(false)
   const [paused, setPaused] = useState(reduced),
     [cinema, setCinema] = useState(false),
@@ -53,18 +68,28 @@ export default function App() {
   const [status, setStatus] = useState<EngineStatus>('iniciando'),
     [retry, setRetry] = useState(0)
   const [impact, setImpact] = useState(() => criticalImpactParameter())
-  const [rays, setRays] = useState<RayEntry[]>([])
+  const [rays, setRays] = useState<RayEntry[]>(() =>
+    initial.preset.burst
+      ? lensFan(criticalImpactParameter())
+          .map((b, i) => ({ id: i + 1, b, result: calculateRay(b, initial.settings) }))
+          .reverse()
+      : [],
+  )
+  const [tourStep, setTourStep] = useState<number | null>(null)
+  const [selected, setSelected] = useState<AnnotationId | null>(null)
+  const [shareNotice, setShareNotice] = useState<{ copied: boolean; url: string } | null>(null)
+  const clock = useProbeClock()
   const [anchors, setAnchors] = useState<Anchor[]>([])
   const [metrics, setMetrics] = useState<LiveMetrics>({
     fps: 0,
-    distance: initial.distance,
-    inclination: initial.settings.inclination,
-    azimuth: 0,
+    ...initial.camera,
   })
   const host = useRef<HTMLDivElement>(null),
     engine = useRef<BlackHoleEngine | null>(null)
-  const rayList = useRef<RayEntry[]>([]),
-    serial = useRef(0)
+  const rayList = useRef(rays),
+    serial = useRef(rays.length)
+  const camera = useRef<CameraView>(initial.camera)
+  const stage = useRef<HTMLElement>(null)
   const previousFocus = useRef<HTMLElement | null>(null),
     restore = useRef<HTMLButtonElement>(null)
   const app = useRef<HTMLElement>(null)
@@ -82,17 +107,24 @@ export default function App() {
           const s = current.current
           const instance = new Engine(host.current, s.preset, s.quality, {
             metrics: (m) => {
-              if (alive) setMetrics(m)
+              if (alive) {
+                camera.current = m
+                setMetrics(m)
+              }
             },
             annotations: (a) => {
               if (alive) setAnchors(a)
             },
             lost: () => {
-              if (alive) setStatus('estatico')
+              if (alive) {
+                setSelected(null)
+                setStatus('estatico')
+              }
             },
           })
           engine.current = instance
           instance.configure(s.settings)
+          instance.focusCamera(camera.current, false)
           instance.setView(s.grid, s.annotations, s.orbit, s.cinema, s.paused)
           rayList.current.forEach((r) => instance.addRay(r.id, r.result))
           setStatus('activo')
@@ -132,6 +164,21 @@ export default function App() {
     if (drawer)
       app.current?.querySelector<HTMLButtonElement>('.drawer .close-button')?.focus({ preventScroll: true })
   }, [drawer])
+  useEffect(() => {
+    if (!shareNotice?.copied) return
+    const timer = window.setTimeout(() => setShareNotice(null), 3400)
+    return () => window.clearTimeout(timer)
+  }, [shareNotice])
+  async function share() {
+    const url = serializeSceneUrl(window.location.href, {
+      preset,
+      settings,
+      grid,
+      annotations,
+      camera: status === 'activo' && engine.current ? engine.current.getCameraView() : camera.current,
+    })
+    setShareNotice({ copied: await copySceneUrl(url), url })
+  }
   function openDrawer(next: Drawer) {
     if (next === drawer || !next) {
       setDrawer(null)
@@ -160,25 +207,53 @@ export default function App() {
     setRays(rayList.current)
   }, [])
   const fire = (burst: boolean) => launch(impact, burst, settings)
-  function choose(i: number) {
-    const next = PRESETS[i]
+  function observe(next: Preset, view: CameraView) {
     clear()
-    engine.current?.applyPreset(next)
-    setIndex(i)
-    setSettings({ ...next.settings })
+    camera.current = view
+    engine.current?.applyPreset(next, view)
+    setIndex(PRESETS.indexOf(next))
+    setSettings({ ...next.settings, inclination: view.inclination })
     setGrid(next.grid)
     setDrawer(null)
-    setMetrics((m) => ({ ...m, distance: next.distance, inclination: next.settings.inclination, azimuth: 0 }))
+    setSelected(null)
+    if (status !== 'activo') setMetrics((m) => ({ ...m, ...view }))
     const b = criticalImpactParameter()
     setImpact(b)
     if (next.burst) launch(b, true, next.settings)
   }
+  function choose(i: number) {
+    setTourStep(null)
+    observe(PRESETS[i], presetCamera(PRESETS[i]))
+  }
+  function goToChapter(step: number) {
+    const chapter = guidedTour[step]
+    if (!chapter || step === tourStep) return
+    const next = PRESETS.find((p) => p.id === chapter.preset)!
+    setTourStep(step)
+    setOrbit(false)
+    setAnnotations(chapter.id === 'doppler')
+    if (chapter.id === 'tiempo') clock.setRadius(1.2)
+    observe(next, chapter.camera)
+  }
+  function closeTour() {
+    setTourStep(null)
+    document.getElementById('tour-trigger')?.focus({ preventScroll: true })
+  }
+  function closeNote() {
+    setSelected(null)
+    document.getElementById('annotation-' + selected)?.focus({ preventScroll: true })
+  }
   const change: SetPhysical = (key, value) => {
     const next = { ...settings, [key]: value }
     if (key === 'inclination') {
-      engine.current?.setInclination(next.inclination)
+      camera.current = {
+        ...(engine.current?.getCameraView() ?? camera.current),
+        inclination: next.inclination,
+      }
+      engine.current?.focusCamera(camera.current, false)
       setMetrics((m) => ({ ...m, inclination: next.inclination }))
     }
+    if (key === 'doppler' && !next.doppler && (selected === 'blue' || selected === 'red')) setSelected(null)
     if ((key === 'spin' || key === 'lensing') && rayList.current.length) {
       engine.current?.clearRays()
       rayList.current = rayList.current.map((r) => ({ ...r, result: calculateRay(r.b, next) }))
@@ -188,14 +263,10 @@ export default function App() {
     setSettings(next)
   }
   const reset = () => {
-    engine.current?.resetCamera()
+    camera.current = presetCamera(preset)
+    engine.current?.focusCamera(camera.current)
     setSettings((s) => ({ ...s, inclination: preset.settings.inclination }))
-    setMetrics((m) => ({
-      ...m,
-      distance: preset.distance,
-      inclination: preset.settings.inclination,
-      azimuth: 0,
-    }))
+    if (status !== 'activo') setMetrics((m) => ({ ...m, ...camera.current }))
   }
   const toggleCine = () => setCinema((v) => !v)
   useEffect(() => {
@@ -206,7 +277,10 @@ export default function App() {
       if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
       const target = e.target as HTMLElement
       if (e.key === 'Escape') {
-        if (cinema) setCinema(false)
+        if (shareNotice && !shareNotice.copied) setShareNotice(null)
+        else if (cinema) setCinema(false)
+        else if (tourStep !== null) closeTour()
+        else if (selected) closeNote()
         else if (drawer) {
           setDrawer(null)
           previousFocus.current?.focus({ preventScroll: true })
@@ -214,6 +288,12 @@ export default function App() {
         return
       }
       if (target.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName)) return
+      if (tourStep !== null && !cinema && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault()
+        goToChapter(tourStep + (e.key === 'ArrowLeft' ? -1 : 1))
+        return
+      }
+      if (e.key === ' ' && target.closest('button, a')) return
       switch (e.key.toLowerCase()) {
         case 'h':
           e.preventDefault()
@@ -239,16 +319,42 @@ export default function App() {
   const online = status === 'activo'
   return (
     <main
-      className={'observatory ' + (cinema ? 'cinema ' : '') + (drawer ? 'with-drawer' : '')}
+      className={[
+        'observatory',
+        cinema && 'cinema',
+        drawer && 'with-drawer',
+        drawer === 'fisica' && 'with-physical',
+        tourStep !== null && !cinema && 'in-tour',
+        annotations && 'annotated',
+      ]
+        .filter(Boolean)
+        .join(' ')}
       ref={app}
       aria-label="Observatorio relativista EVENT//HORIZON 3D"
     >
-      <div
-        className="sky-still"
-        style={{ backgroundImage: 'url(' + import.meta.env.BASE_URL + 'escenarios/' + preset.id + '.webp)' }}
-        aria-hidden="true"
-      />
-      <div className={'webgl-host ' + (status === 'estatico' ? 'unavailable' : '')} ref={host} />
+      <div className="scene-viewport">
+        <div
+          className="sky-still"
+          style={{
+            backgroundImage: 'url(' + import.meta.env.BASE_URL + 'escenarios/' + preset.id + '.webp)',
+          }}
+          aria-hidden="true"
+        />
+        <div className={'webgl-host ' + (status === 'estatico' ? 'unavailable' : '')} ref={host} />
+        {annotations && online && !cinema && (
+          <AnnotationOverlay
+            key={drawer === 'fisica' ? 'left' : 'right'}
+            anchors={tourStep === 2 ? anchors.filter((a) => a.id === 'blue' || a.id === 'red') : anchors}
+            drawerOpen={drawer !== null}
+            stage={stage}
+            selected={selected}
+            select={(id) => {
+              if (id === selected) closeNote()
+              else setSelected(id)
+            }}
+          />
+        )}
+      </div>
       {cinema ? (
         <button
           ref={restore}
@@ -267,7 +373,10 @@ export default function App() {
             annotations={annotations}
             grid={grid}
             orbit={orbit}
-            flipAnnotations={() => setAnnotations((v) => !v)}
+            flipAnnotations={() => {
+              setSelected(null)
+              setAnnotations((v) => !v)
+            }}
             flipGrid={() => setGrid((v) => !v)}
             flipOrbit={() => setOrbit((v) => !v)}
             cine={toggleCine}
@@ -276,8 +385,11 @@ export default function App() {
             fps={metrics.fps}
             paused={paused}
             online={online}
+            tourOpen={tourStep !== null}
+            tour={() => (tourStep === null ? goToChapter(0) : closeTour())}
+            share={share}
           />
-          <section className="stage" aria-label="Campo de observación">
+          <section ref={stage} className="stage" aria-label="Campo de observación">
             <div className="frame-corners" aria-hidden="true">
               <i />
               <i />
@@ -286,7 +398,7 @@ export default function App() {
             </div>
             <div className="stage-ticks ticks-left" aria-hidden="true" />
             <div className="stage-ticks ticks-right" aria-hidden="true" />
-            {drawer !== 'fisica' && (
+            {drawer !== 'fisica' && !selected && (
               <div className="object-info">
                 <div className="object-kicker">
                   <i />
@@ -301,19 +413,32 @@ export default function App() {
                   </span>
                   <i />
                   <span>
-                    <small>Spin</small>
+                    <small>Giro</small>
                     {numberEs(settings.spin, 3)} <em>a*</em>
                   </span>
                 </div>
+                <div className="stage-filter">
+                  <VisionControl mode={settings.visionMode} change={(mode) => change('visionMode', mode)} />
+                  {settings.visionMode === 1 && <RadioReference />}
+                </div>
               </div>
             )}
-            {!drawer || drawer === 'fisica' ? (
+            {selected && annotations && online && (
+              <ScienceCard
+                id={selected}
+                settings={settings}
+                inclination={metrics.inclination}
+                close={closeNote}
+              />
+            )}
+            {(!drawer || (drawer === 'fisica' && !selected)) && tourStep !== 5 ? (
               <TelemetryCard
                 settings={settings}
                 metrics={metrics}
                 open={() => openDrawer('telemetria')}
                 paused={paused}
                 online={online}
+                clock={clock}
               />
             ) : null}
             {drawer === 'fisica' && (
@@ -336,6 +461,7 @@ export default function App() {
                 rays={rays}
                 settings={settings}
                 metrics={metrics}
+                clock={clock}
               />
             )}
             <div className="stage-actions">
@@ -357,12 +483,18 @@ export default function App() {
                 Laboratorio de fotones{rays.length > 0 && <b className="ray-count">{rays.length}</b>}
               </button>
             </div>
-            <div className="orbit-hint">
-              <Mouse size={14} />
-              <span>Arrastra para orbitar</span>
-              <i />
-              <span>Rueda para acercar</span>
-            </div>
+            {settings.visionMode === 2 ? (
+              <div className="hud-legend">
+                <ThermalLegend />
+              </div>
+            ) : (
+              <div className="orbit-hint">
+                <Mouse size={14} />
+                <span>Arrastra para orbitar</span>
+                <i />
+                <span>Rueda para acercar</span>
+              </div>
+            )}
             <div className="orientation-box">
               <Orientation metrics={metrics} roll={preset.roll} />
               <div>
@@ -389,7 +521,6 @@ export default function App() {
               </button>
             </div>
           </section>
-          {annotations && online && <AnnotationOverlay anchors={anchors} />}
           {status === 'estatico' && (
             <div className="fallback-message glass" role="status">
               Vista estática · WebGL 2 no disponible
@@ -404,7 +535,41 @@ export default function App() {
               </button>
             </div>
           )}
-          <PresetShelf index={index} choose={choose} />
+          {tourStep === null ? (
+            <PresetShelf index={index} choose={choose} />
+          ) : (
+            <GuidedTour
+              step={tourStep}
+              go={goToChapter}
+              close={closeTour}
+              settings={settings}
+              toggle={(key) => change(key, !settings[key])}
+              clock={clock}
+            />
+          )}
+          {shareNotice && (
+            <div className="share-notice glass">
+              {shareNotice.copied ? (
+                <span role="status">
+                  <Check size={16} /> Enlace de la vista copiado
+                </span>
+              ) : (
+                <label>
+                  Copia el enlace de esta vista
+                  <input
+                    aria-label="Enlace para copiar"
+                    readOnly
+                    value={shareNotice.url}
+                    autoFocus
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
+                </label>
+              )}
+              <button className="icon-button" aria-label="Cerrar aviso" onClick={() => setShareNotice(null)}>
+                <X size={14} />
+              </button>
+            </div>
+          )}
           <footer className="status-bar">
             <div className="engine-status">
               <span className={'status-dot ' + (paused || !online ? 'stopped' : '')} />
