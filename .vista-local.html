@@ -1,9 +1,0 @@
-<!DOCTYPE html><html lang="es"><meta charset="utf-8"><link rel="icon" href="/horizonte.svg"><title>Verificación óptica</title><style>*{margin:0}html,body,#view{width:100%;height:100%;overflow:hidden}canvas{width:100%;height:100%;display:block}</style><body><div id="view"></div><script type="module">
-import { BlackHoleEngine } from '/src/scene/BlackHoleEngine.ts'
-import { PRESETS } from '/src/data/presets.ts'
-import { criticalImpactParameter, integratePhotonGeodesic } from '/src/physics/relativity.ts'
-const ix=Number(new URLSearchParams(location.search).get('p')||0), p=PRESETS[ix]
-window.engine=new BlackHoleEngine(document.querySelector('#view'),p,'Alto',{metrics:m=>window.metrics=m,annotations:()=>{},lost:()=>console.error('Contexto perdido')})
-engine.setView(p.grid,false,false,true,true)
-if (p.burst) [0.65,0.86,0.993,1,1.007,1.17,1.52].forEach((s,i)=>engine.addRay(i,integratePhotonGeodesic({impactParameter:s*criticalImpactParameter(),startRadius:12,escapeRadius:15,inclinationDeg:-23})))
-</script></body></html>
