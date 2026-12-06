@@ -52,7 +52,7 @@ export function PresetShelf({ index, choose }: { index: number; choose: (index: 
             onClick={() => choose(i)}
           >
             <span className="preset-image">
-              <img alt="" src={'/escenarios/' + s.id + '-mini.webp'} />
+              <img alt="" src={import.meta.env.BASE_URL + 'escenarios/' + s.id + '-mini.webp'} />
             </span>
             <span className="preset-copy">
               <strong>{s.name}</strong>

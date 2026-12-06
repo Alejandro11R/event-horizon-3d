@@ -26,7 +26,7 @@ export function TopBar(p: Props) {
   return (
     <header className="top-bar">
       <div className="brand">
-        <img src="/horizonte.svg" width="42" height="42" alt="" />
+        <img src={import.meta.env.BASE_URL + 'horizonte.svg'} width="42" height="42" alt="" />
         <div>
           <div className="brand-name" aria-label="EVENT//HORIZON 3D">
             EVENT<span>//</span>HORIZON <b>3D</b>

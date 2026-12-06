@@ -245,7 +245,7 @@ export default function App() {
     >
       <div
         className="sky-still"
-        style={{ backgroundImage: 'url(/escenarios/' + preset.id + '.webp)' }}
+        style={{ backgroundImage: 'url(' + import.meta.env.BASE_URL + 'escenarios/' + preset.id + '.webp)' }}
         aria-hidden="true"
       />
       <div className={'webgl-host ' + (status === 'estatico' ? 'unavailable' : '')} ref={host} />
