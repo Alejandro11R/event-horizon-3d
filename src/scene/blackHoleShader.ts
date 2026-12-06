@@ -1,0 +1,296 @@
+// La primera pasada guarda la transferencia geodésica en cuatro texturas flotantes.
+// Las tres primeras contienen encuentros consecutivos con el volumen del disco.
+// La cuarta conserva el cielo muestreado en la dirección asintótica y la emisión polar.
+// Una cámara inmóvil reutiliza estas integrales mientras el plasma sigue orbitando.
+export const transferVertex = /* glsl */ `
+precision highp float;
+in vec3 position;
+out vec2 vUv;
+void main() {
+  vUv = position.xy * 0.5 + 0.5;
+  gl_Position = vec4(position.xy, 0.0, 1.0);
+}`
+
+const cameraRay = /* glsl */ `
+uniform mat4 uInvProjection;
+uniform mat4 uCameraWorld;
+uniform vec3 uCameraPos;
+const float EPS = 0.0001;
+vec3 unitVector(vec3 a) { return a * inversesqrt(max(dot(a,a), EPS * EPS)); }
+vec3 viewRay(vec2 uv) {
+  vec4 view = uInvProjection * vec4(uv * 2.0 - 1.0, -1.0, 1.0);
+  return unitVector(mat3(uCameraWorld) * view.xyz);
+}
+`
+
+const noiseField = /* glsl */ `
+uniform highp sampler3D uLattice;
+float power(float a, float b) { return pow(max(a, EPS), b); }
+float noise3(vec3 p) { return texture(uLattice, (p+0.5) / 64.0).r; }
+float fbm(vec3 p) {
+  return 0.54*noise3(p) + 0.26*noise3(p*2.04+11.7)
+    + 0.13*noise3(p*4.15+28.5) + 0.07*noise3(p*8.29+3.8);
+}
+`
+
+const stellarField = /* glsl */ `
+float hash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031,0.1030,0.0973));
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x+p3.y)*p3.z);
+}
+vec3 stars(vec2 uv, float scale, float chance, float radius, float seed) {
+  vec2 grid = uv * scale;
+  vec2 id = floor(grid) + seed;
+  float roll = hash(id);
+  if (roll > chance) return vec3(0.0);
+  vec2 center = 0.19 + 0.62 * vec2(hash(id+53.17),hash(id+14.52));
+  vec2 q = fract(grid) - center;
+  float light = power(hash(id+31.2),3.0);
+  float size = radius * (0.56 + 0.76 * light);
+  float d = length(q) / max(size,EPS);
+  float core = exp(-2.6*d*d);
+  float glow = light * exp(-1.5*d) * 0.24;
+  vec3 tint = mix(vec3(0.57,0.74,1.0),vec3(1.0,0.86,0.66),hash(id+5.7));
+  return tint * (core+glow) * (0.18 + 2.9*light);
+}
+vec3 deepSpace(vec3 d) {
+  vec3 a = abs(d);
+  vec2 uv; float face;
+  if (a.x > max(a.y,a.z)) { uv=d.yz/max(a.x,EPS); face=sign(d.x)*17.0; }
+  else if (a.y > a.z) { uv=d.xz/max(a.y,EPS); face=sign(d.y)*37.0; }
+  else { uv=d.xy/max(a.z,EPS); face=sign(d.z)*61.0; }
+  float dust = fbm(d*8.0 + 19.0);
+  float lane = dot(d,vec3(-0.37,0.91,-0.13)) + 0.10*(dust-0.5);
+  float band = exp(-lane*lane*25.0);
+  float cloud = power(fbm(d*13.0 + 23.7), 3.0);
+  vec3 bg = vec3(0.0038,0.0051,0.0073);
+  bg += band * cloud * mix(vec3(0.035,0.055,0.082), vec3(0.092,0.060,0.039), dust);
+  return bg + stars(uv,148.0,0.115,0.088,face)
+    + stars(uv,68.0,0.105,0.062,face+13.0)
+    + stars(uv,33.0,0.085,0.052,face+76.0);
+}
+`
+
+// Atlas polar periódico de la turbulencia, muestreada en el sistema comóvil del plasma.
+export const plasmaAtlasFragment = /* glsl */ `
+precision highp float;
+precision highp int;
+in vec2 vUv;
+out vec4 plasma;
+const float EPS=0.0001;
+${noiseField}
+void main() {
+  float lr = mix(-0.92,2.84,vUv.y);
+  float r = exp(lr), orbitalPhase = vUv.x * 6.28318530718;
+  vec2 az = vec2(cos(orbitalPhase),sin(orbitalPhase));
+  vec3 flow = vec3(az*2.5, lr*8.2);
+  float eddy = fbm(flow + 9.1);
+  float turbulence = fbm(vec3(az*5.8, lr*23.0+2.2*eddy));
+  float wisps = fbm(vec3(az*(7.0+0.6*r),lr*49.0 + 5.0*eddy + turbulence));
+  float clumps = smoothstep(0.22,0.78,0.58*wisps+0.42*turbulence);
+  float warp = 7.0*eddy + 4.5*turbulence + 3.8*wisps;
+  float phase = lr*109.0 + warp*2.7 + 2.4*sin(orbitalPhase*3.0+lr*9.0);
+  float threads = power(0.5+0.5*sin(phase),3.7);
+  float fine = power(0.5+0.5*sin(lr*318.0+15.0*turbulence+phase*0.16),5.0);
+  float structure = 0.12 + 0.99*clumps + (0.11+0.34*clumps)*threads + 0.11*fine;
+  plasma = vec4(structure,0.0,0.0,1.0);
+}`
+
+export const transferFragment = /* glsl */ `
+precision highp float;
+precision highp int;
+in vec2 vUv;
+layout(location=0) out vec4 firstDisk;
+layout(location=1) out vec4 secondDisk;
+layout(location=2) out vec4 thirdDisk;
+layout(location=3) out vec4 skyAndJet;
+${cameraRay}
+uniform float uHorizon, uIsco, uOuter, uSpin, uLensing, uJets;
+uniform int uSteps;
+${noiseField}
+${stellarField}
+
+vec3 acceleration(vec3 p, vec3 v) {
+  float r2 = max(dot(p,p), EPS);
+  float invR3 = inversesqrt(r2) / r2;
+  vec3 l = cross(p,v);
+  vec3 field = vec3(0.0,1.0,0.0) - (3.0 * p.y / r2) * p;
+  return -1.5 * dot(l,l) * invR3 / r2 * p + 0.5 * uSpin * invR3 * cross(v,field);
+}
+// Densidad y primeros momentos. Dos nodos de Gauss integran exactamente
+// el perfil vertical parabólico y su baricentro en cada tramo de altura constante.
+vec4 volumeMoment(vec3 q, vec3 sight) {
+  float rho = max(length(q.xz),EPS);
+  float h = 0.032+0.039*rho;
+  float heightWeight = max(0.0,1.0-q.y*q.y/(h*h));
+  float radialWeight = smoothstep(uIsco,uIsco+0.24,rho)*(1.0-smoothstep(0.88*uOuter,uOuter,rho));
+  float los = dot(vec3(q.z,0.0,-q.x)/rho,sight);
+  return vec4(q.x,q.z,1.0,los)*(heightWeight*radialWeight);
+}
+vec4 finishColumn(vec4 k) {
+  return vec4(k.xy / max(k.z, EPS), k.z, k.w / max(k.z, EPS));
+}
+void main() {
+  vec3 p = uCameraPos;
+  vec3 v = viewRay(vUv);
+  vec4 c0 = vec4(0.0), c1 = vec4(0.0), c2 = vec4(0.0);
+  float escapeR = max(length(p) + 3.0, 42.0);
+  float jetLight = 0.0, jetMoment = 0.0, coronaPath = 0.0;
+  bool inside = false, captured = false;
+  int layer = -1;
+  float stepScale = 150.0 / max(float(uSteps), 1.0);
+  for (int i = 0; i < 210; i++) {
+    if (i >= uSteps) break;
+    float r = max(length(p), EPS);
+    float h = r * mix(0.047, 0.20, smoothstep(1.45, 11.0, r)) * stepScale;
+    vec3 nextP, nextV;
+    if (uLensing > 0.5) {
+      vec3 a = acceleration(p,v);
+      vec3 halfV = v + 0.5 * h * a;
+      nextP = p + h * halfV;
+      nextV = halfV + 0.5 * h * acceleration(nextP, halfV);
+    } else {
+      nextP = p + h * v;
+      nextV = v;
+    }
+    float nextR = length(nextP);
+    bool hit = nextR <= uHorizon;
+    if (hit) nextP = mix(p, nextP, clamp((r-uHorizon) / max(r-nextR,EPS), 0.0, 1.0));
+    vec3 dp = nextP - p;
+    float ds = length(dp);
+    if (r<3.5 && uLensing>0.5) {
+      float shell = (0.5*(r+nextR)-1.62)*2.8;
+      coronaPath += ds * exp(-shell*shell);
+    }
+    float dy = dp.y;
+    float boundHeight = 0.032+0.039*max(length(p.xz),length(nextP.xz));
+    bool inDisk = false;
+    if (min(p.y,nextP.y)<boundHeight && max(p.y,nextP.y)>-boundHeight) {
+      float begin = 0.0, end = 1.0;
+      if (abs(dy)>EPS) {
+        float safeDy = sign(dy)*max(abs(dy),EPS);
+        float t0 = (-boundHeight-p.y)/safeDy, t1 = (boundHeight-p.y)/safeDy;
+        begin = clamp(min(t0,t1),0.0,1.0); end = clamp(max(t0,t1),0.0,1.0);
+      }
+      float mid = 0.5*(begin+end), offset = 0.28867513*(end-begin);
+      vec3 sight = -unitVector(v+nextV);
+      vec4 sampleM = (volumeMoment(p+(mid-offset)*dp,sight)+volumeMoment(p+(mid+offset)*dp,sight))
+        * (0.5*ds*(end-begin));
+      inDisk = sampleM.z > 0.000001;
+      if (inDisk) {
+        if (!inside) layer++;
+        if (layer == 0) c0 += sampleM;
+        else if (layer == 1) c1 += sampleM;
+        else if (layer == 2) c2 += sampleM;
+      }
+    }
+    inside = inDisk;
+    if (uJets > 0.5) {
+      vec3 mid = 0.5 * (p + nextP);
+      float y = abs(mid.y);
+      if (y > uHorizon && y < 17.0) {
+        float width = 0.13 + 0.085 * y;
+        vec2 spine = 0.35 * width * vec2(cos(y * 2.6),sin(y * 2.6));
+        float d2 = dot(mid.xz-spine,mid.xz-spine) / max(width*width,EPS);
+        float j = (exp(-d2 * 3.1) + 0.15 * exp(-d2 * 0.58)) * exp(-0.20*y)
+          * smoothstep(uHorizon,uHorizon+0.8,y) * ds;
+        jetLight += j;
+        jetMoment += j * y;
+      }
+    }
+    p = nextP; v = nextV;
+    if (hit) { captured = true; break; }
+    if (length(p) > escapeR && dot(p,v) > 0.0) break;
+    if (i == uSteps-1 && length(p) < 4.0) captured = true;
+  }
+  firstDisk = finishColumn(c0);
+  secondDisk = finishColumn(c1);
+  thirdDisk = finishColumn(c2);
+  float jetY = jetMoment / max(jetLight, EPS);
+  vec3 sky = captured ? vec3(0.0) : deepSpace(unitVector(v));
+  // El largo del camino por la corona ópticamente delgada revela la separatriz.
+  float ring = smoothstep(2.6,8.8,coronaPath);
+  sky += ring*ring * vec3(0.79,0.33,0.075);
+  float packedData = 1.0 + 4.0*floor(jetY*32.0) + float(clamp(layer+1,0,3)) + min(jetLight*0.125,0.999);
+  skyAndJet = vec4(sky, captured ? -packedData : packedData);
+}`
+
+export const displayVertex = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = position.xy * 0.5 + 0.5;
+  gl_Position = vec4(position.xy, 0.0, 1.0);
+}`
+
+export const displayFragment = /* glsl */ `
+precision highp sampler3D;
+varying vec2 vUv;
+${cameraRay}
+uniform sampler2D uPrimary, uSecondary, uTertiary, uSky;
+${noiseField}
+uniform sampler2D uPlasma;
+uniform mat4 uViewProjection;
+uniform float uTime, uHorizon, uIsco, uOuter, uDensity, uTemperature, uDoppler;
+// Radiancia espectral de Planck en tres bandas, normalizada para la pantalla.
+vec3 blackbody(float kelvin) {
+  float t = clamp(kelvin, 850.0, 30000.0);
+  vec3 lambda = vec3(0.70,0.55,0.445);
+  vec3 exponent = 14387.77 / max(lambda*t, vec3(EPS));
+  vec3 radiance = vec3(1.0) / max(pow(lambda,vec3(5.0))*(exp(exponent)-1.0),vec3(EPS));
+  vec3 rgb = radiance * vec3(1.0,0.52,0.32);
+  return rgb / max(max(rgb.r,rgb.g),max(rgb.b,EPS));
+}
+vec4 diskEmission(vec4 sampleM) {
+  if (sampleM.z < 0.0003 || uDensity < EPS) return vec4(0.0);
+  vec2 xz = sampleM.xy;
+  float r = max(length(xz), EPS);
+  float lr = log(max(r,EPS));
+  float orbitalPhase = atan(xz.y,abs(xz.x)+abs(xz.y)>EPS ? xz.x : EPS) + uTime * 0.7071 / power(r,1.5);
+  float structure = texture2D(uPlasma,vec2(orbitalPhase/6.28318530718,(lr+0.92)/3.76)).r;
+  float rim = smoothstep(uIsco, uIsco+0.65,r);
+  float edge = 1.0-smoothstep(uOuter*0.53,uOuter,r);
+  float height = 0.032 + 0.039*r;
+  float column = sampleM.z / max(height,EPS);
+  float opacity = 1.0-exp(-uDensity*column*rim*edge*0.57*(0.6+structure));
+  float beta = clamp(sqrt(max(0.5 / max(r-uHorizon, EPS),EPS)),0.0,0.73);
+  float g = sqrt(max(1.0-beta*beta,EPS)) / max(1.0-beta*sampleM.w,EPS)
+    * sqrt(max(1.0-uHorizon/r,EPS));
+  g = mix(1.0, g, uDoppler);
+  float innerFlux = max(0.0,1.0-sqrt(max(uIsco/r,EPS)));
+  float thermal = uTemperature * power(r/max(uIsco+1.1,2.7),-0.75)*power(innerFlux,0.25);
+  vec3 spectrum = blackbody(thermal*g*(0.83+0.32*structure));
+  float blue = smoothstep(1.13,1.65,g)*smoothstep(6500.0,14500.0,thermal*g);
+  spectrum = mix(spectrum, vec3(0.58,0.86,1.0),blue*0.91);
+  float radialLight = power(3.1 / max(r,1.65),0.88);
+  float emission = (0.12+1.65*structure*structure)*radialLight*power(g,2.8)*edge*sqrt(max(innerFlux,EPS));
+  return vec4(spectrum * emission * opacity, opacity);
+}
+void main() {
+  vec4 transfer = texture2D(uSky,vUv);
+  float data = max(abs(transfer.w)-1.0,0.0);
+  int layers = int(mod(floor(data),4.0));
+  bool captured = transfer.w < 0.0;
+  vec3 color = transfer.rgb;
+  float jetLight = fract(data)*8.0;
+  if (jetLight > EPS) {
+    float h = floor(data/4.0)/32.0;
+    float streak = fbm(vec3(h*2.1-uTime*0.85, jetLight*9.0, h*0.38));
+    color += jetLight * (0.35+2.2*streak) * vec3(0.14,0.65,1.5);
+  }
+  vec4 c;
+  if (layers>2) { c=diskEmission(texture2D(uTertiary,vUv)); color=c.rgb+(1.0-c.a)*color; }
+  if (layers>1) { c=diskEmission(texture2D(uSecondary,vUv)); color=c.rgb+(1.0-c.a)*color; }
+  if (layers>0) { c=diskEmission(texture2D(uPrimary,vUv)); color=c.rgb+(1.0-c.a)*color; }
+  gl_FragDepth = 1.0;
+  if (captured) {
+    // Profundidad óptica de la sombra en el plano de máxima aproximación.
+    vec3 ray = viewRay(vUv);
+    vec3 closest = uCameraPos + ray * dot(-uCameraPos,ray);
+    vec4 clip = uViewProjection * vec4(closest,1.0);
+    gl_FragDepth = clamp(0.5 + 0.5*clip.z/max(clip.w,EPS),0.0,1.0);
+  }
+  gl_FragColor = vec4(color,1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`
