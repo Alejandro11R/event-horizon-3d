@@ -1,6 +1,8 @@
 import {
   Activity,
+  Camera,
   ChevronDown,
+  Columns2,
   Grid2X2,
   Gauge,
   Layers3,
@@ -9,6 +11,8 @@ import {
   Route,
   ScanLine,
   Share2,
+  Volume2,
+  VolumeX,
 } from 'lucide-react'
 import { PRESETS, QUALITY, type Quality } from '../data/presets'
 
@@ -30,6 +34,11 @@ interface Props {
   tourOpen: boolean
   tour: () => void
   share: () => void
+  comparing: boolean
+  compare: () => void
+  audioEnabled: boolean
+  audio: () => void
+  capture: () => void
 }
 export function TopBar(p: Props) {
   const toggles = [
@@ -77,6 +86,17 @@ export function TopBar(p: Props) {
         </label>
         <span className="tool-divider" />
         <nav className="view-tools" aria-label="Capas de visualización">
+          <button
+            className="compare-trigger"
+            aria-label="Comparar"
+            title="Comparar Schwarzschild y Kerr extremo"
+            aria-pressed={p.comparing}
+            disabled={!p.online}
+            onClick={p.compare}
+          >
+            <Columns2 size={15} aria-hidden="true" />
+            <span>Comparar</span>
+          </button>
           {toggles.map(({ label, icon: Icon, checked, click }) => (
             <button
               key={label}
@@ -93,6 +113,26 @@ export function TopBar(p: Props) {
         </nav>
       </div>
       <div className="top-status">
+        <button
+          className="share-button utility-button"
+          aria-label="Audio"
+          aria-pressed={p.audioEnabled}
+          title={p.audioEnabled ? 'Desactivar sonificación' : 'Activar sonificación relativista'}
+          onClick={p.audio}
+        >
+          {p.audioEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
+          <span>Audio</span>
+        </button>
+        <button
+          className="share-button utility-button"
+          aria-label="Capturar"
+          title="Capturar postal PNG"
+          disabled={!p.online}
+          onClick={p.capture}
+        >
+          <Camera size={15} aria-hidden="true" />
+          <span>Capturar</span>
+        </button>
         <button
           className="share-button"
           title="Compartir vista"

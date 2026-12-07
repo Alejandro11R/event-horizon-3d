@@ -23,6 +23,32 @@ vec3 viewRay(vec2 uv) {
 }
 `
 
+const compareControls = /* glsl */ `
+uniform float uCompareEnabled, uCompareSplit;
+`
+const metricSelection = /* glsl */ `
+${compareControls}
+uniform float uHorizon, uIsco, uSpin;
+struct Metric { float horizon; float isco; float spin; };
+Metric metricAt(float x) {
+  if (uCompareEnabled < 0.5) return Metric(uHorizon, uIsco, uSpin);
+  if (x < uCompareSplit) return Metric(1.0, 3.0, 0.0);
+  return Metric(0.571, 0.727, max(uSpin, 0.99));
+}
+`
+
+// El último téxel de cada lado pertenece a la métrica de su centro.
+// Limitar las muestras a esos centros evita que la interpolación mezcle modelos.
+const splitSampling = /* glsl */ `
+vec2 sameSide(vec2 uv, float centreX, float width) {
+  if (uCompareEnabled > 0.5 && width > 1.0) {
+    float boundary = clamp(ceil(uCompareSplit * width - 0.5), 1.0, width - 1.0);
+    uv.x = centreX < uCompareSplit ? min(uv.x, (boundary-0.5)/width) : max(uv.x, (boundary+0.5)/width);
+  }
+  return uv;
+}
+`
+
 const noiseField = /* glsl */ `
 uniform highp sampler3D uLattice;
 float power(float a, float b) { return pow(max(a, EPS), b); }
@@ -106,25 +132,26 @@ layout(location=1) out vec4 secondDisk;
 layout(location=2) out vec4 thirdDisk;
 layout(location=3) out vec4 skyAndJet;
 ${cameraRay}
-uniform float uHorizon, uIsco, uOuter, uSpin, uLensing, uJets, uDoppler, uDensity;
+${metricSelection}
+uniform float uOuter, uLensing, uJets, uDoppler, uDensity;
 uniform int uSteps, uVisionMode;
 ${noiseField}
 ${stellarField}
 
-vec3 acceleration(vec3 p, vec3 v) {
+vec3 acceleration(vec3 p, vec3 v, float spin) {
   float r2 = max(dot(p,p), EPS);
   float invR3 = inversesqrt(r2) / r2;
   vec3 l = cross(p,v);
   vec3 field = vec3(0.0,1.0,0.0) - (3.0 * p.y / r2) * p;
-  return -1.5 * dot(l,l) * invR3 / r2 * p + 0.5 * uSpin * invR3 * cross(v,field);
+  return -1.5 * dot(l,l) * invR3 / r2 * p + 0.5 * spin * invR3 * cross(v,field);
 }
 // Densidad y primeros momentos. Dos nodos de Gauss integran exactamente
 // el perfil vertical parabólico y su baricentro en cada tramo de altura constante.
-vec4 volumeMoment(vec3 q, vec3 sight) {
+vec4 volumeMoment(vec3 q, vec3 sight, float isco) {
   float rho = max(length(q.xz),EPS);
   float h = 0.032+0.039*rho;
   float heightWeight = max(0.0,1.0-q.y*q.y/(h*h));
-  float radialWeight = smoothstep(uIsco,uIsco+0.24,rho)*(1.0-smoothstep(0.88*uOuter,uOuter,rho));
+  float radialWeight = smoothstep(isco,isco+0.24,rho)*(1.0-smoothstep(0.88*uOuter,uOuter,rho));
   float los = dot(vec3(q.z,0.0,-q.x)/rho,sight);
   return vec4(q.x,q.z,1.0,los)*(heightWeight*radialWeight);
 }
@@ -132,15 +159,16 @@ vec4 finishColumn(vec4 k) {
   return vec4(k.xy / max(k.z, EPS), k.z, k.w / max(k.z, EPS));
 }
 // Sustituto didáctico de la emisión milimétrica de un flujo compacto y ópticamente delgado.
-float radioColumn(vec4 k) {
+float radioColumn(vec4 k, Metric m) {
   if (k.z < EPS) return 0.0;
-  float r = max(length(k.xy), uHorizon + EPS);
-  float beta = min(0.73, sqrt(0.5 / (r - uHorizon)));
+  float r = max(length(k.xy), m.horizon + EPS);
+  float beta = min(0.73, sqrt(0.5 / (r - m.horizon)));
   float boost = sqrt(1.0-beta*beta) / max(1.0-beta*k.w, EPS);
-  float compact = exp(-max(0.0,r-uIsco)*0.70);
+  float compact = exp(-max(0.0,r-m.isco)*0.70);
   return (1.0-exp(-3.5*k.z)) * compact * mix(1.0, boost*boost, uDoppler);
 }
 void main() {
+  Metric m = metricAt(vUv.x);
   vec3 p = uCameraPos;
   vec3 v = viewRay(vUv);
   vec4 c0 = vec4(0.0), c1 = vec4(0.0), c2 = vec4(0.0);
@@ -155,17 +183,17 @@ void main() {
     float h = r * mix(0.047, 0.20, smoothstep(1.45, 11.0, r)) * stepScale;
     vec3 nextP, nextV;
     if (uLensing > 0.5) {
-      vec3 a = acceleration(p,v);
+      vec3 a = acceleration(p,v,m.spin);
       vec3 halfV = v + 0.5 * h * a;
       nextP = p + h * halfV;
-      nextV = halfV + 0.5 * h * acceleration(nextP, halfV);
+      nextV = halfV + 0.5 * h * acceleration(nextP, halfV, m.spin);
     } else {
       nextP = p + h * v;
       nextV = v;
     }
     float nextR = length(nextP);
-    bool hit = nextR <= uHorizon;
-    if (hit) nextP = mix(p, nextP, clamp((r-uHorizon) / max(r-nextR,EPS), 0.0, 1.0));
+    bool hit = nextR <= m.horizon;
+    if (hit) nextP = mix(p, nextP, clamp((r-m.horizon) / max(r-nextR,EPS), 0.0, 1.0));
     vec3 dp = nextP - p;
     float ds = length(dp);
     if (r<3.5 && uLensing>0.5) {
@@ -175,7 +203,7 @@ void main() {
     if (uVisionMode == 1 && r < 6.0) {
       vec3 mid = 0.5*(p+nextP);
       float radius = max(length(mid),EPS);
-      float shell = (radius-max(2.15,0.82*uIsco))/0.75;
+      float shell = (radius-max(2.15,0.82*m.isco))/0.75;
       float latitude = mid.y/radius;
       float los = dot(vec3(mid.z,0.0,-mid.x)/max(length(mid.xz),EPS),-unitVector(v+nextV));
       radioPath += ds * exp(-shell*shell) * (1.0-0.32*latitude*latitude) * (1.0+0.62*uDoppler*los);
@@ -192,7 +220,7 @@ void main() {
       }
       float mid = 0.5*(begin+end), offset = 0.28867513*(end-begin);
       vec3 sight = -unitVector(v+nextV);
-      vec4 sampleM = (volumeMoment(p+(mid-offset)*dp,sight)+volumeMoment(p+(mid+offset)*dp,sight))
+      vec4 sampleM = (volumeMoment(p+(mid-offset)*dp,sight,m.isco)+volumeMoment(p+(mid+offset)*dp,sight,m.isco))
         * (0.5*ds*(end-begin));
       inDisk = sampleM.z > 0.000001;
       if (inDisk) {
@@ -206,12 +234,12 @@ void main() {
     if (uJets > 0.5) {
       vec3 mid = 0.5 * (p + nextP);
       float y = abs(mid.y);
-      if (y > uHorizon && y < 17.0) {
+      if (y > m.horizon && y < 17.0) {
         float width = 0.13 + 0.085 * y;
         vec2 spine = 0.35 * width * vec2(cos(y * 2.6),sin(y * 2.6));
         float d2 = dot(mid.xz-spine,mid.xz-spine) / max(width*width,EPS);
         float j = (exp(-d2 * 3.1) + 0.15 * exp(-d2 * 0.58)) * exp(-0.20*y)
-          * smoothstep(uHorizon,uHorizon+0.8,y) * ds;
+          * smoothstep(m.horizon,m.horizon+0.8,y) * ds;
         jetLight += j;
         jetMoment += j * y;
       }
@@ -228,7 +256,7 @@ void main() {
   float ring = smoothstep(2.6,8.8,coronaPath);
   vec3 sky;
   if (uVisionMode == 1) {
-    float disk = radioColumn(firstDisk) + radioColumn(secondDisk) + radioColumn(thirdDisk);
+    float disk = radioColumn(firstDisk,m) + radioColumn(secondDisk,m) + radioColumn(thirdDisk,m);
     // Los rayos capturados sólo recogen la emisión de primer plano.
     float halo = (1.0-exp(-0.48*radioPath)) * (captured ? 0.12 : 1.0);
     sky = vec3((0.28*disk + 1.05*halo) * uDensity + 0.12*jetLight);
@@ -246,10 +274,15 @@ precision highp float;
 in vec2 vUv;
 out vec4 intensity;
 uniform sampler2D uSky;
+${compareControls}
+${splitSampling}
+float source(vec2 uv) {
+  return texture(uSky, sameSide(uv, vUv.x, float(textureSize(uSky,0).x))).r;
+}
 void main() {
   vec2 offset = 0.5 / vec2(textureSize(uSky,0));
-  float sum = texture(uSky,vUv+offset).r + texture(uSky,vUv-offset).r
-    + texture(uSky,vUv+vec2(offset.x,-offset.y)).r + texture(uSky,vUv+vec2(-offset.x,offset.y)).r;
+  float sum = source(vUv+offset) + source(vUv-offset)
+    + source(vUv+vec2(offset.x,-offset.y)) + source(vUv+vec2(-offset.x,offset.y));
   intensity = vec4(0.25*sum,0.0,0.0,1.0);
 }`
 
@@ -260,15 +293,18 @@ in vec2 vUv;
 out vec4 beam;
 uniform sampler2D uIntensity;
 uniform vec2 uBeamStep;
+${compareControls}
+${splitSampling}
 void main() {
   float flux = 0.0, norm = 0.0;
   vec2 footprint = uBeamStep * vec2(textureSize(uIntensity,0));
-  float mip = log2(max(1.0,min(footprint.x,footprint.y)));
+  float mip = uCompareEnabled > 0.5 ? 0.0 : log2(max(1.0,min(footprint.x,footprint.y)));
   for (int y=-4; y<=4; y++) {
     for (int x=-4; x<=4; x++) {
       vec2 tap = 0.75*vec2(float(x),float(y));
       float weight = exp(-dot(tap,tap)/3.92);
-      flux += weight * textureLod(uIntensity,vUv+tap*uBeamStep,mip).r;
+      vec2 uv = sameSide(vUv+tap*uBeamStep, vUv.x, float(textureSize(uIntensity,0).x));
+      flux += weight * textureLod(uIntensity,uv,mip).r;
       norm += weight;
     }
   }
@@ -286,11 +322,13 @@ export const displayFragment = /* glsl */ `
 precision highp sampler3D;
 varying vec2 vUv;
 ${cameraRay}
+${metricSelection}
+${splitSampling}
 uniform sampler2D uPrimary, uSecondary, uTertiary, uSky;
 ${noiseField}
 uniform sampler2D uPlasma;
 uniform mat4 uViewProjection;
-uniform float uTime, uHorizon, uIsco, uOuter, uDensity, uTemperature, uDoppler;
+uniform float uTime, uOuter, uDensity, uTemperature, uDoppler;
 uniform int uVisionMode;
 uniform sampler2D uRadio;
 // Los colores de las dos escalas se definen en sRGB y se componen en luz lineal.
@@ -307,6 +345,7 @@ vec3 shiftPalette(float g) {
   return linearColor(mix(c,indigo,smoothstep(1.22,1.60,g)));
 }
 vec3 radioImage(vec2 uv) {
+  uv = sameSide(uv, uv.x, float(textureSize(uRadio,0).x));
   float intensity = 1.0-exp(-2.6*texture2D(uRadio,uv).r);
   vec3 orange = vec3(1.0,0.478,0.094), gold = vec3(1.0,0.820,0.400);
   vec3 hue = mix(vec3(0.93,0.24,0.055),orange,smoothstep(0.08,0.64,intensity));
@@ -321,28 +360,28 @@ vec3 blackbody(float kelvin) {
   vec3 rgb = radiance * vec3(1.0,0.52,0.32);
   return rgb / max(max(rgb.r,rgb.g),max(rgb.b,EPS));
 }
-vec4 diskEmission(vec4 sampleM) {
+vec4 diskEmission(vec4 sampleM, Metric m) {
   if (sampleM.z < 0.0003 || uDensity < EPS) return vec4(0.0);
   vec2 xz = sampleM.xy;
   float r = max(length(xz), EPS);
   float lr = log(max(r,EPS));
   float orbitalPhase = atan(xz.y,abs(xz.x)+abs(xz.y)>EPS ? xz.x : EPS) + uTime * 0.7071 / power(r,1.5);
   float structure = texture2D(uPlasma,vec2(orbitalPhase/6.28318530718,(lr+0.92)/3.76)).r;
-  float rim = smoothstep(uIsco, uIsco+0.65,r);
+  float rim = smoothstep(m.isco, m.isco+0.65,r);
   float edge = 1.0-smoothstep(uOuter*0.53,uOuter,r);
   float height = 0.032 + 0.039*r;
   float column = sampleM.z / max(height,EPS);
   float opacity = 1.0-exp(-uDensity*column*rim*edge*0.57*(0.6+structure));
-  float beta = clamp(sqrt(max(0.5 / max(r-uHorizon, EPS),EPS)),0.0,0.73);
+  float beta = clamp(sqrt(max(0.5 / max(r-m.horizon, EPS),EPS)),0.0,0.73);
   float doppler = sqrt(max(1.0-beta*beta,EPS)) / max(1.0-beta*sampleM.w,EPS);
-  float gravity = sqrt(max(1.0-uHorizon/r,EPS));
+  float gravity = sqrt(max(1.0-m.horizon/r,EPS));
   if (uVisionMode == 2) {
     float coverage = smoothstep(0.0,0.16,opacity);
     return vec4(shiftPalette(gravity * mix(1.0,doppler,uDoppler)) * coverage, coverage);
   }
   float g = mix(1.0, gravity*doppler, uDoppler);
-  float innerFlux = max(0.0,1.0-sqrt(max(uIsco/r,EPS)));
-  float thermal = uTemperature * power(r/max(uIsco+1.1,2.7),-0.75)*power(innerFlux,0.25);
+  float innerFlux = max(0.0,1.0-sqrt(max(m.isco/r,EPS)));
+  float thermal = uTemperature * power(r/max(m.isco+1.1,2.7),-0.75)*power(innerFlux,0.25);
   vec3 spectrum = blackbody(thermal*g*(0.83+0.32*structure));
   float blue = smoothstep(1.13,1.65,g)*smoothstep(6500.0,14500.0,thermal*g);
   spectrum = mix(spectrum, vec3(0.58,0.86,1.0),blue*0.91);
@@ -351,6 +390,7 @@ vec4 diskEmission(vec4 sampleM) {
   return vec4(spectrum * emission * opacity, opacity);
 }
 void main() {
+  Metric m = metricAt(vUv.x);
   vec4 transfer = texture2D(uSky,vUv);
   float data = max(abs(transfer.w)-1.0,0.0);
   int layers = int(mod(floor(data),4.0));
@@ -366,9 +406,9 @@ void main() {
     color = radioImage(vUv);
   } else {
     vec4 c;
-    if (layers>2) { c=diskEmission(texture2D(uTertiary,vUv)); color=c.rgb+(1.0-c.a)*color; }
-    if (layers>1) { c=diskEmission(texture2D(uSecondary,vUv)); color=c.rgb+(1.0-c.a)*color; }
-    if (layers>0) { c=diskEmission(texture2D(uPrimary,vUv)); color=c.rgb+(1.0-c.a)*color; }
+    if (layers>2) { c=diskEmission(texture2D(uTertiary,vUv),m); color=c.rgb+(1.0-c.a)*color; }
+    if (layers>1) { c=diskEmission(texture2D(uSecondary,vUv),m); color=c.rgb+(1.0-c.a)*color; }
+    if (layers>0) { c=diskEmission(texture2D(uPrimary,vUv),m); color=c.rgb+(1.0-c.a)*color; }
   }
   gl_FragDepth = 1.0;
   if (captured) {

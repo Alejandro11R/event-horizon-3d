@@ -4,3 +4,4 @@ dist/
 coverage/
 *.local
 .codex-tasks/pass2-result.md
+.codex-tasks/pass3-result.md

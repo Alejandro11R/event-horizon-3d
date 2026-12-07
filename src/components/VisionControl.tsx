@@ -1,7 +1,7 @@
 import { Aperture, ArrowUpRight, Radio, Thermometer } from 'lucide-react'
 import type { VisionMode } from '../data/presets'
 
-const modes = [
+export const visionModes = [
   { mode: 0, label: 'Óptico', icon: Aperture, detail: 'Luz visible del disco de acreción' },
   { mode: 1, label: 'Radio EHT', icon: Radio, detail: 'Emisión a 1,3 mm con el haz del telescopio simulado' },
   { mode: 2, label: 'Térmico', icon: Thermometer, detail: 'Mapa del cambio de frecuencia de la luz' },
@@ -10,7 +10,7 @@ const modes = [
 export function VisionControl({ mode, change }: { mode: VisionMode; change: (value: VisionMode) => void }) {
   return (
     <div className="vision-control" role="group" aria-label="Filtro de telescopio">
-      {modes.map(({ mode: value, label, icon: Icon, detail }) => (
+      {visionModes.map(({ mode: value, label, icon: Icon, detail }) => (
         <button key={value} aria-pressed={value === mode} title={detail} onClick={() => change(value)}>
           <Icon size={14} />
           {label}

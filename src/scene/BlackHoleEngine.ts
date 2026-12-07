@@ -30,6 +30,7 @@ import {
   transferVertex,
 } from './blackHoleShader'
 import { GeodesicLayer } from './GeodesicLayer'
+import type { ProbeFrame, ProbeResult } from '../physics/probe'
 
 export interface LiveMetrics extends CameraView {
   fps: number
@@ -43,6 +44,7 @@ export interface Anchor {
 }
 interface Callbacks {
   metrics: (metrics: LiveMetrics) => void
+  signal: (probe: ProbeFrame | null, cameraRadius: number) => void
   annotations: (anchors: Anchor[]) => void
   lost: () => void
 }
@@ -122,6 +124,8 @@ export class BlackHoleEngine {
   private sampleStart = 0
   private frames = 0
   private elapsed = 0
+  private signalAt = 0
+  private probeFrame: ProbeFrame | null = null
   private plasmaTime = 1.5
   private flight: { from: CameraView; to: CameraView; fromRoll: number; start: number } | null = null
 
@@ -172,12 +176,15 @@ export class BlackHoleEngine {
     })
     // La emisión polar y el índice de encuentros comparten un canal de precisión completa.
     this.transferTarget.textures[3].type = THREE.FloatType
+    const comparison = { uCompareEnabled: { value: 0 }, uCompareSplit: { value: 0.5 } }
     const common = {
+      ...comparison,
       uInvProjection: { value: this.camera.projectionMatrixInverse },
       uCameraWorld: { value: this.camera.matrixWorld },
       uCameraPos: { value: this.camera.position },
       uHorizon: { value: 1 },
       uIsco: { value: 3 },
+      uSpin: { value: 0 },
       uOuter: { value: preset.outerRadius },
       uVisionMode: { value: 0 },
       uDensity: { value: 1 },
@@ -192,7 +199,6 @@ export class BlackHoleEngine {
       uniforms: {
         ...common,
         uLattice: { value: this.lattice },
-        uSpin: { value: 0 },
         uLensing: { value: 1 },
         uJets: { value: 0 },
         uSteps: { value: QUALITY[quality].steps },
@@ -225,14 +231,21 @@ export class BlackHoleEngine {
       glslVersion: THREE.GLSL3,
       vertexShader: transferVertex,
       fragmentShader: radioIntensityFragment,
-      uniforms: { uSky: { value: this.transferTarget.textures[3] } },
+      uniforms: { ...comparison, uSky: { value: this.transferTarget.textures[3] } },
       depthTest: false,
       depthWrite: false,
     })
     this.radioBeam = new THREE.RawShaderMaterial({
-      glslVersion: THREE.GLSL3, vertexShader: transferVertex, fragmentShader: radioBeamFragment,
-      uniforms: { uIntensity: { value: this.radioTarget.texture }, uBeamStep: { value: new THREE.Vector2() } },
-      depthTest: false, depthWrite: false,
+      glslVersion: THREE.GLSL3,
+      vertexShader: transferVertex,
+      fragmentShader: radioBeamFragment,
+      uniforms: {
+        ...comparison,
+        uIntensity: { value: this.radioTarget.texture },
+        uBeamStep: { value: new THREE.Vector2() },
+      },
+      depthTest: false,
+      depthWrite: false,
     })
     this.radioQuad = new THREE.Mesh(this.triangle, this.radioSource)
     this.radioQuad.frustumCulled = false
@@ -443,6 +456,66 @@ export class BlackHoleEngine {
     this.geodesics.clear()
     this.dirty = true
   }
+  setProbe(probe: ProbeResult | null, keepTime = false) {
+    this.probeFrame = this.geodesics.setProbe(probe, this.elapsed, keepTime)
+    this.dirty = true
+    this.signalAt = 0
+    return this.probeFrame
+  }
+  setComparison(enabled: boolean, split: number) {
+    const { uCompareEnabled, uCompareSplit } = this.transfer.uniforms
+    const x = THREE.MathUtils.clamp(split, 0.05, 0.95)
+    if (uCompareEnabled.value === Number(enabled) && uCompareSplit.value === x) return
+    uCompareEnabled.value = Number(enabled)
+    uCompareSplit.value = x
+    this.invalidateView()
+  }
+
+  async captureSnapshot(caption: string) {
+    if (this.disposed || this.contextLost) return false
+    // El framebuffer por defecto solo es legible antes de devolver el control
+    // al navegador. La copia 2D se termina en el mismo turno que el render.
+    this.renderScene(0)
+    const source = this.renderer.domElement
+    const card = document.createElement('canvas')
+    const scale = source.width / this.width
+    const bar = Math.round(48 * scale),
+      margin = Math.round(16 * scale)
+    card.width = source.width
+    card.height = source.height + bar
+    const ink = card.getContext('2d')
+    if (!ink) return false
+    ink.drawImage(source, 0, 0)
+    const { uCompareEnabled, uCompareSplit } = this.surface.uniforms
+    if (uCompareEnabled.value > 0.5) {
+      ink.fillStyle = '#9dddf1'
+      ink.fillRect(Math.round(card.width * uCompareSplit.value), 0, Math.max(1, scale), source.height)
+    }
+    ink.fillStyle = '#080d14'
+    ink.fillRect(0, source.height, card.width, bar)
+    ink.fillStyle = '#f59e0b'
+    ink.fillRect(margin, source.height + bar * 0.28, 2 * scale, bar * 0.44)
+    const available = card.width - 2 * margin - 12 * scale
+    let size = 14 * scale
+    ink.font = '500 ' + size + 'px "JetBrains Mono", monospace'
+    size *= Math.min(1, available / ink.measureText(caption).width)
+    ink.font = '500 ' + size + 'px "JetBrains Mono", monospace'
+    ink.fillStyle = '#e2e8f0'
+    ink.textBaseline = 'middle'
+    ink.fillText(caption, margin + 12 * scale, source.height + bar / 2)
+    const filename = 'event-horizon-' + this.preset.id + '.png'
+    const blob = await new Promise<Blob | null>((resolve) => card.toBlob(resolve, 'image/png'))
+    if (!blob) return false
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.append(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    return true
+  }
 
   private reportAnchors() {
     const { spin } = this.settings
@@ -486,28 +559,14 @@ export class BlackHoleEngine {
       this.elapsed += dt
       this.plasmaTime += dt * this.settings.speed
       this.surface.uniforms.uTime.value = this.plasmaTime
-      this.geodesics.update(this.elapsed)
+      this.probeFrame = this.geodesics.update(this.elapsed)
+    }
+    if (now - this.signalAt >= 100) {
+      this.callbacks.signal(this.probeFrame, this.camera.position.length())
+      this.signalAt = now
     }
     if (this.transferDirty || this.dirty || !this.paused) {
-      this.camera.updateMatrixWorld()
-      this.viewProjection.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse)
-      if (this.transferDirty) {
-        this.renderer.setRenderTarget(this.transferTarget)
-        this.renderer.render(this.transferScene, this.camera)
-        if (this.settings.visionMode === 1) {
-          this.radioQuad.material = this.radioSource
-          this.renderer.setRenderTarget(this.radioTarget)
-          this.renderer.render(this.radioScene, this.camera)
-          this.radioQuad.material = this.radioBeam
-          this.renderer.setRenderTarget(this.beamTarget)
-          this.renderer.render(this.radioScene, this.camera)
-        }
-        this.renderer.setRenderTarget(null)
-      }
-      if (this.drawAnnotations && (this.transferDirty || this.dirty)) this.reportAnchors()
-      if (this.settings.bloom && this.settings.visionMode === 0) this.composer.render(dt)
-      else this.renderer.render(this.world, this.camera)
-      this.transferDirty = this.dirty = false
+      this.renderScene(dt)
       this.frames++
     }
     if (this.sampleStart === 0) this.sampleStart = now
@@ -519,6 +578,27 @@ export class BlackHoleEngine {
       this.frames = 0
       this.sampleStart = now
     }
+  }
+  private renderScene(dt: number) {
+    this.camera.updateMatrixWorld()
+    this.viewProjection.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse)
+    if (this.transferDirty) {
+      this.renderer.setRenderTarget(this.transferTarget)
+      this.renderer.render(this.transferScene, this.camera)
+      if (this.settings.visionMode === 1) {
+        this.radioQuad.material = this.radioSource
+        this.renderer.setRenderTarget(this.radioTarget)
+        this.renderer.render(this.radioScene, this.camera)
+        this.radioQuad.material = this.radioBeam
+        this.renderer.setRenderTarget(this.beamTarget)
+        this.renderer.render(this.radioScene, this.camera)
+      }
+      this.renderer.setRenderTarget(null)
+    }
+    if (this.drawAnnotations && (this.transferDirty || this.dirty)) this.reportAnchors()
+    if (this.settings.bloom && this.settings.visionMode === 0) this.composer.render(dt)
+    else this.renderer.render(this.world, this.camera)
+    this.transferDirty = this.dirty = false
   }
   dispose() {
     this.disposed = true

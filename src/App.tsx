@@ -28,8 +28,17 @@ import type { AnnotationId } from './data/annotationsInfo'
 import { numberEs, scientific } from './data/numbers'
 import { criticalImpactParameter, integratePhotonGeodesic } from './physics/relativity'
 import { lensFan } from './physics/photonFan'
+import {
+  integrateMassiveProbe,
+  REFERENCE_MASS,
+  type ProbeFrame,
+  type ProbePreset,
+  type ProbeResult,
+} from './physics/probe'
+import { RelativityAudio } from './audio/relativityAudio'
 import type { Anchor, BlackHoleEngine, LiveMetrics } from './scene/BlackHoleEngine'
 import { TopBar } from './components/TopBar'
+import { CompareOverlay } from './components/CompareOverlay'
 import { PresetShelf } from './components/PresetShelf'
 import { PhysicalDrawer, type SetPhysical } from './components/PhysicalDrawer'
 import { PhotonDrawer, type LabTab, type RayEntry } from './components/PhotonDrawer'
@@ -37,7 +46,7 @@ import { TelemetryCard } from './components/Telemetry'
 import { AnnotationOverlay, Orientation, ScienceCard } from './components/StageInstruments'
 import { GuidedTour } from './components/GuidedTour'
 import { useProbeClock } from './components/TimeDilationClock'
-import { RadioReference, ThermalLegend, VisionControl } from './components/VisionControl'
+import { RadioReference, ThermalLegend, VisionControl, visionModes } from './components/VisionControl'
 
 const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
 type Drawer = 'fisica' | LabTab | null
@@ -76,6 +85,15 @@ export default function App() {
       : [],
   )
   const [tourStep, setTourStep] = useState<number | null>(null)
+  const [comparing, setComparing] = useState(false),
+    [split, setSplit] = useState(0.5)
+  const [probe, setProbe] = useState<ProbeResult | null>(null)
+  const [probeFrame, setProbeFrame] = useState<ProbeFrame | null>(null)
+  const [sceneMass, setSceneMass] = useState(false)
+  const probeMass = sceneMass ? settings.mass : REFERENCE_MASS
+  const [audioEnabled, setAudioEnabled] = useState(false)
+  const audio = useRef<RelativityAudio | null>(null)
+  const [notice, setNotice] = useState<{ text: string } | null>(null)
   const [selected, setSelected] = useState<AnnotationId | null>(null)
   const [shareNotice, setShareNotice] = useState<{ copied: boolean; url: string } | null>(null)
   const clock = useProbeClock()
@@ -93,9 +111,23 @@ export default function App() {
   const previousFocus = useRef<HTMLElement | null>(null),
     restore = useRef<HTMLButtonElement>(null)
   const app = useRef<HTMLElement>(null)
-  const current = useRef({ preset, settings, quality, grid, annotations, orbit, cinema, paused })
+  const viewState = {
+    preset,
+    settings,
+    quality,
+    grid,
+    annotations,
+    orbit,
+    cinema,
+    paused,
+    comparing,
+    split,
+    probe,
+    drawer,
+  }
+  const current = useRef(viewState)
   useLayoutEffect(() => {
-    current.current = { preset, settings, quality, grid, annotations, orbit, cinema, paused }
+    current.current = viewState
   })
 
   useEffect(() => {
@@ -115,9 +147,24 @@ export default function App() {
             annotations: (a) => {
               if (alive) setAnchors(a)
             },
+            signal: (frame, radius) => {
+              if (!alive) return
+              const view = current.current
+              audio.current?.update(
+                frame?.radius ?? radius,
+                view.settings.spin,
+                frame?.clockRate,
+                view.paused || frame?.frozen,
+              )
+              if (view.drawer === 'sonda') setProbeFrame(frame)
+            },
             lost: () => {
               if (alive) {
                 setSelected(null)
+                setComparing(false)
+                audio.current?.dispose()
+                audio.current = null
+                setAudioEnabled(false)
                 setStatus('estatico')
               }
             },
@@ -125,7 +172,9 @@ export default function App() {
           engine.current = instance
           instance.configure(s.settings)
           instance.focusCamera(camera.current, false)
-          instance.setView(s.grid, s.annotations, s.orbit, s.cinema, s.paused)
+          instance.setView(s.grid, s.annotations && !s.comparing, s.orbit, s.cinema, s.paused)
+          instance.setComparison(s.comparing, s.split)
+          if (s.probe) setProbeFrame(instance.setProbe(s.probe))
           rayList.current.forEach((r) => instance.addRay(r.id, r.result))
           setStatus('activo')
         })
@@ -147,8 +196,24 @@ export default function App() {
     engine.current?.setQuality(quality)
   }, [quality])
   useEffect(() => {
-    engine.current?.setView(grid, annotations, orbit, cinema, paused)
-  }, [grid, annotations, orbit, cinema, paused])
+    engine.current?.setView(grid, annotations && !comparing, orbit, cinema, paused)
+  }, [grid, annotations, orbit, cinema, paused, comparing])
+  useLayoutEffect(() => {
+    engine.current?.setComparison(comparing, split)
+  }, [comparing, split])
+  useEffect(() => {
+    if (!probe || probe.massSolar === probeMass) return
+    const rescaled = integrateMassiveProbe({ preset: probe.preset, massSolar: probeMass })
+    setProbe(rescaled)
+    setProbeFrame(engine.current?.setProbe(rescaled, true) ?? null)
+  }, [probe, probeMass])
+  useEffect(
+    () => () => {
+      audio.current?.dispose()
+      audio.current = null
+    },
+    [],
+  )
   useEffect(() => {
     const pref = window.matchMedia('(prefers-reduced-motion: reduce)')
     const changed = () => {
@@ -160,16 +225,69 @@ export default function App() {
     pref.addEventListener('change', changed)
     return () => pref.removeEventListener('change', changed)
   }, [])
+  const panel = drawer === 'fisica' ? 'fisica' : drawer ? 'laboratorio' : null
   useEffect(() => {
-    if (drawer)
+    if (panel)
       app.current?.querySelector<HTMLButtonElement>('.drawer .close-button')?.focus({ preventScroll: true })
-  }, [drawer])
+  }, [panel])
   useEffect(() => {
     if (!shareNotice?.copied) return
     const timer = window.setTimeout(() => setShareNotice(null), 3400)
     return () => window.clearTimeout(timer)
   }, [shareNotice])
+  useEffect(() => {
+    if (!notice) return
+    const timer = window.setTimeout(() => setNotice(null), 3400)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+  async function toggleAudio() {
+    if (audio.current) {
+      audio.current.dispose()
+      audio.current = null
+      setAudioEnabled(false)
+      return
+    }
+    const sound = new RelativityAudio()
+    audio.current = sound
+    setAudioEnabled(true)
+    const ready = await sound.enable()
+    if (audio.current !== sound) return
+    if (ready) {
+      sound.update(
+        probeFrame?.radius ?? camera.current.distance,
+        settings.spin,
+        probeFrame?.clockRate,
+        paused || probeFrame?.frozen,
+      )
+    } else {
+      sound.dispose()
+      audio.current = null
+      setAudioEnabled(false)
+      setShareNotice(null)
+      setNotice({ text: 'Audio no disponible en este navegador' })
+    }
+  }
+  async function capture() {
+    const spin = comparing ? '0,00 / ' + numberEs(Math.max(settings.spin, 0.99)) : numberEs(settings.spin, 3)
+    const caption = [
+      'EVENT//HORIZON 3D',
+      preset.name,
+      'a* = ' + spin,
+      visionModes[settings.visionMode].label,
+    ].join(' · ')
+    const saved = await engine.current?.captureSnapshot(caption).catch(() => false)
+    setShareNotice(null)
+    setNotice({ text: saved ? 'Postal descargada' : 'No se pudo guardar la postal' })
+  }
+  function toggleComparison() {
+    if (!comparing) {
+      setTourStep(null)
+      setSelected(null)
+    }
+    setComparing(!comparing)
+  }
   async function share() {
+    setNotice(null)
     const url = serializeSceneUrl(window.location.href, {
       preset,
       settings,
@@ -200,6 +318,7 @@ export default function App() {
       b: value,
       result: calculateRay(value, s),
     }))
+    audio.current?.playPhotonCue(entries[Math.floor(entries.length / 2)].result.outcome)
     const next = [...entries.reverse(), ...rayList.current]
     next.slice(35).forEach((r) => engine.current?.removeRay(r.id))
     for (const r of entries) engine.current?.addRay(r.id, r.result)
@@ -207,8 +326,21 @@ export default function App() {
     setRays(rayList.current)
   }, [])
   const fire = (burst: boolean) => launch(impact, burst, settings)
+  function launchProbe(id: ProbePreset) {
+    if (!engine.current) return
+    const orbit = integrateMassiveProbe({ preset: id, massSolar: probeMass })
+    setProbe(orbit)
+    setProbeFrame(engine.current.setProbe(orbit))
+    audio.current?.playProbeCue()
+  }
+  function clearProbe() {
+    engine.current?.setProbe(null)
+    setProbe(null)
+    setProbeFrame(null)
+  }
   function observe(next: Preset, view: CameraView) {
     clear()
+    clearProbe()
     camera.current = view
     engine.current?.applyPreset(next, view)
     setIndex(PRESETS.indexOf(next))
@@ -228,6 +360,7 @@ export default function App() {
   function goToChapter(step: number) {
     const chapter = guidedTour[step]
     if (!chapter || step === tourStep) return
+    setComparing(false)
     const next = PRESETS.find((p) => p.id === chapter.preset)!
     setTourStep(step)
     setOrbit(false)
@@ -323,9 +456,11 @@ export default function App() {
         'observatory',
         cinema && 'cinema',
         drawer && 'with-drawer',
+        drawer === 'sonda' && 'with-probe',
         drawer === 'fisica' && 'with-physical',
         tourStep !== null && !cinema && 'in-tour',
-        annotations && 'annotated',
+        annotations && !comparing && 'annotated',
+        comparing && 'comparing',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -341,7 +476,7 @@ export default function App() {
           aria-hidden="true"
         />
         <div className={'webgl-host ' + (status === 'estatico' ? 'unavailable' : '')} ref={host} />
-        {annotations && online && !cinema && (
+        {annotations && !comparing && online && !cinema && (
           <AnnotationOverlay
             key={drawer === 'fisica' ? 'left' : 'right'}
             anchors={tourStep === 2 ? anchors.filter((a) => a.id === 'blue' || a.id === 'red') : anchors}
@@ -370,11 +505,16 @@ export default function App() {
           <TopBar
             index={index}
             choose={choose}
-            annotations={annotations}
+            annotations={annotations && !comparing}
             grid={grid}
             orbit={orbit}
             flipAnnotations={() => {
               setSelected(null)
+              if (comparing) {
+                setComparing(false)
+                setAnnotations(true)
+                return
+              }
               setAnnotations((v) => !v)
             }}
             flipGrid={() => setGrid((v) => !v)}
@@ -388,7 +528,13 @@ export default function App() {
             tourOpen={tourStep !== null}
             tour={() => (tourStep === null ? goToChapter(0) : closeTour())}
             share={share}
+            comparing={comparing}
+            compare={toggleComparison}
+            audioEnabled={audioEnabled}
+            audio={toggleAudio}
+            capture={capture}
           />
+          {comparing && <CompareOverlay split={split} change={setSplit} />}
           <section ref={stage} className="stage" aria-label="Campo de observación">
             <div className="frame-corners" aria-hidden="true">
               <i />
@@ -398,7 +544,12 @@ export default function App() {
             </div>
             <div className="stage-ticks ticks-left" aria-hidden="true" />
             <div className="stage-ticks ticks-right" aria-hidden="true" />
-            {drawer !== 'fisica' && !selected && (
+            {comparing && drawer !== 'fisica' && (
+              <div className="compare-filter">
+                <VisionControl mode={settings.visionMode} change={(mode) => change('visionMode', mode)} />
+              </div>
+            )}
+            {!comparing && drawer !== 'fisica' && !selected && (
               <div className="object-info">
                 <div className="object-kicker">
                   <i />
@@ -431,7 +582,7 @@ export default function App() {
                 close={closeNote}
               />
             )}
-            {(!drawer || (drawer === 'fisica' && !selected)) && tourStep !== 5 ? (
+            {!comparing && (!drawer || (drawer === 'fisica' && !selected)) && tourStep !== 5 ? (
               <TelemetryCard
                 settings={settings}
                 metrics={metrics}
@@ -449,7 +600,7 @@ export default function App() {
                 close={() => openDrawer(null)}
               />
             )}
-            {(drawer === 'fotones' || drawer === 'telemetria') && (
+            {drawer && drawer !== 'fisica' && (
               <PhotonDrawer
                 tab={drawer}
                 setTab={setDrawer}
@@ -462,6 +613,15 @@ export default function App() {
                 settings={settings}
                 metrics={metrics}
                 clock={clock}
+                probe={{
+                  orbit: probe,
+                  frame: probeFrame,
+                  launch: launchProbe,
+                  clear: clearProbe,
+                  sceneMass,
+                  setSceneMass,
+                  online,
+                }}
               />
             )}
             <div className="stage-actions">
@@ -476,8 +636,8 @@ export default function App() {
               </button>
               <button
                 className="secondary-button"
-                onClick={() => openDrawer('fotones')}
-                aria-expanded={drawer === 'fotones'}
+                onClick={() => openDrawer(drawer === 'sonda' ? null : 'fotones')}
+                aria-expanded={drawer === 'fotones' || drawer === 'sonda'}
               >
                 <Waypoints size={16} />
                 Laboratorio de fotones{rays.length > 0 && <b className="ray-count">{rays.length}</b>}
@@ -568,6 +728,11 @@ export default function App() {
               <button className="icon-button" aria-label="Cerrar aviso" onClick={() => setShareNotice(null)}>
                 <X size={14} />
               </button>
+            </div>
+          )}
+          {notice && (
+            <div className="share-notice glass" role="status">
+              {notice.text}
             </div>
           )}
           <footer className="status-bar">

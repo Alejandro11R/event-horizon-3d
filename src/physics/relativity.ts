@@ -1,6 +1,7 @@
 // Unidades geométricas: G = c = 1, longitud en rₛ = 2M y parámetro afín con E = 1.
 const G = 6.6743e-11
 const C = 299792458
+export { C as SPEED_OF_LIGHT }
 const SOLAR_MASS = 1.98847e30
 const HBAR = 1.054571817e-34
 const BOLTZMANN = 1.380649e-23
