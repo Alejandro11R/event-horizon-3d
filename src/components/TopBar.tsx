@@ -1,5 +1,6 @@
 import {
   Activity,
+  BookOpen,
   Camera,
   ChevronDown,
   Columns2,
@@ -33,6 +34,8 @@ interface Props {
   online: boolean
   tourOpen: boolean
   tour: () => void
+  docsOpen: boolean
+  openDocs: () => void
   share: () => void
   comparing: boolean
   compare: () => void
@@ -67,6 +70,19 @@ export function TopBar(p: Props) {
         >
           <Route size={16} />
           Recorrido guiado
+        </button>
+        <button
+          id="docs-trigger"
+          type="button"
+          className="docs-trigger"
+          aria-expanded={p.docsOpen}
+          aria-controls={p.docsOpen ? 'docs-modal' : undefined}
+          aria-label="Documentación científica y motor 3D"
+          title="Cómo funciona: física y motor 3D [G]"
+          onClick={p.openDocs}
+        >
+          <BookOpen size={15} />
+          <span>Guía</span>
         </button>
         <label className="menu-select preset-menu" title="Seleccionar escenario">
           <Layers3 size={15} />

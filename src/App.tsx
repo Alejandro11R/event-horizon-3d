@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Aperture,
+  BookOpen,
   Check,
   ChevronRight,
   Focus,
@@ -23,6 +24,7 @@ import {
   type Quality,
 } from './data/presets'
 import { guidedTour } from './data/guidedTour'
+import type { DocDemoAction } from './data/documentation'
 import { copySceneUrl, parseSceneUrl, serializeSceneUrl } from './data/sceneUrl'
 import type { AnnotationId } from './data/annotationsInfo'
 import { numberEs, scientific } from './data/numbers'
@@ -39,6 +41,7 @@ import { RelativityAudio } from './audio/relativityAudio'
 import type { Anchor, BlackHoleEngine, LiveMetrics } from './scene/BlackHoleEngine'
 import { TopBar } from './components/TopBar'
 import { CompareOverlay } from './components/CompareOverlay'
+import { DocsModal } from './components/DocsModal'
 import { PresetShelf } from './components/PresetShelf'
 import { PhysicalDrawer, type SetPhysical } from './components/PhysicalDrawer'
 import { PhotonDrawer, type LabTab, type RayEntry } from './components/PhotonDrawer'
@@ -85,6 +88,7 @@ export default function App() {
       : [],
   )
   const [tourStep, setTourStep] = useState<number | null>(null)
+  const [docsOpen, setDocsOpen] = useState(false)
   const [comparing, setComparing] = useState(false),
     [split, setSplit] = useState(0.5)
   const [probe, setProbe] = useState<ProbeResult | null>(null)
@@ -338,20 +342,25 @@ export default function App() {
     setProbe(null)
     setProbeFrame(null)
   }
-  function observe(next: Preset, view: CameraView) {
+  function observe(next: Preset, view: CameraView, overrides?: Partial<PhysicalSettings>) {
     clear()
     clearProbe()
     camera.current = view
-    engine.current?.applyPreset(next, view)
+    const mergedSettings: PhysicalSettings = {
+      ...next.settings,
+      ...overrides,
+      inclination: view.inclination,
+    }
+    engine.current?.applyPreset({ ...next, settings: mergedSettings }, view)
     setIndex(PRESETS.indexOf(next))
-    setSettings({ ...next.settings, inclination: view.inclination })
+    setSettings(mergedSettings)
     setGrid(next.grid)
     setDrawer(null)
     setSelected(null)
     if (status !== 'activo') setMetrics((m) => ({ ...m, ...view }))
     const b = criticalImpactParameter()
     setImpact(b)
-    if (next.burst) launch(b, true, next.settings)
+    if (next.burst) launch(b, true, mergedSettings)
   }
   function choose(i: number) {
     setTourStep(null)
@@ -395,6 +404,103 @@ export default function App() {
     }
     setSettings(next)
   }
+  function openDocs() {
+    setSelected(null)
+    setDocsOpen(true)
+  }
+  function closeDocs() {
+    setDocsOpen(false)
+    document.getElementById('docs-trigger')?.focus({ preventScroll: true })
+  }
+  function runDocDemo(action: DocDemoAction) {
+    setDocsOpen(false)
+    setCinema(false)
+    setTourStep(null)
+    setSelected(null)
+    setShareNotice(null)
+    const findPreset = (id: Preset['id']) => PRESETS.find((p) => p.id === id) ?? PRESETS[0]
+    switch (action) {
+      case 'horizon-shadow': {
+        const next = findPreset('schwarzschild')
+        setComparing(false)
+        setAnnotations(true)
+        observe(next, presetCamera(next))
+        setGrid(false)
+        setNotice({ text: 'Escenario Schwarzschild: compara horizonte rₛ y sombra 2,6 rₛ' })
+        break
+      }
+      case 'lensing-rays': {
+        const next = findPreset('laboratorio')
+        setComparing(false)
+        setAnnotations(false)
+        observe(next, presetCamera(next))
+        setDrawer('fotones')
+        break
+      }
+      case 'doppler-disco': {
+        const next = findPreset('gargantua')
+        setComparing(false)
+        setAnnotations(true)
+        observe(next, presetCamera(next), { visionMode: 0, doppler: true })
+        setDrawer('fisica')
+        break
+      }
+      case 'time-dilation': {
+        const next = findPreset('sagitario')
+        setComparing(false)
+        setAnnotations(false)
+        observe(next, presetCamera(next))
+        clock.setRadius(1.25)
+        setDrawer('telemetria')
+        setNotice({ text: 'Sonda situada a 1,25 rₛ: compara reloj propio vs lejano' })
+        break
+      }
+      case 'rosette-probe': {
+        setComparing(false)
+        setPaused(false)
+        setDrawer('sonda')
+        launchProbe('rosette')
+        break
+      }
+      case 'plunge-probe': {
+        setComparing(false)
+        setPaused(false)
+        setDrawer('sonda')
+        launchProbe('plunge')
+        break
+      }
+      case 'm87-radio': {
+        const next = findPreset('m87')
+        setComparing(false)
+        setAnnotations(true)
+        observe(next, presetCamera(next), { visionMode: 1 })
+        setNotice({ text: 'M87* en filtro Radio EHT (1,3 mm)' })
+        break
+      }
+      case 'thermal-map': {
+        const next = findPreset('gargantua')
+        setComparing(false)
+        setAnnotations(false)
+        observe(next, presetCamera(next), { visionMode: 2 })
+        setNotice({ text: 'Mapa térmico cuantitativo de desplazamiento Doppler / redshift' })
+        break
+      }
+      case 'compare-kerr': {
+        setSplit(0.5)
+        setComparing(true)
+        break
+      }
+      case 'flamm-grid': {
+        const next = findPreset('gargantua')
+        setComparing(false)
+        setAnnotations(true)
+        observe(next, presetCamera(next))
+        setGrid(true)
+        setNotice({ text: 'Paraboloide de Flamm 3D activado alrededor del horizonte' })
+        break
+      }
+    }
+  }
   const reset = () => {
     camera.current = presetCamera(preset)
     engine.current?.focusCamera(camera.current)
@@ -410,7 +516,8 @@ export default function App() {
       if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
       const target = e.target as HTMLElement
       if (e.key === 'Escape') {
-        if (shareNotice && !shareNotice.copied) setShareNotice(null)
+        if (docsOpen) closeDocs()
+        else if (shareNotice && !shareNotice.copied) setShareNotice(null)
         else if (cinema) setCinema(false)
         else if (tourStep !== null) closeTour()
         else if (selected) closeNote()
@@ -421,6 +528,13 @@ export default function App() {
         return
       }
       if (target.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName)) return
+      if (docsOpen) {
+        if (e.key.toLowerCase() === 'g') {
+          e.preventDefault()
+          closeDocs()
+        }
+        return
+      }
       if (tourStep !== null && !cinema && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         e.preventDefault()
         goToChapter(tourStep + (e.key === 'ArrowLeft' ? -1 : 1))
@@ -428,6 +542,10 @@ export default function App() {
       }
       if (e.key === ' ' && target.closest('button, a')) return
       switch (e.key.toLowerCase()) {
+        case 'g':
+          e.preventDefault()
+          openDocs()
+          break
         case 'h':
           e.preventDefault()
           toggleCine()
@@ -527,6 +645,8 @@ export default function App() {
             online={online}
             tourOpen={tourStep !== null}
             tour={() => (tourStep === null ? goToChapter(0) : closeTour())}
+            docsOpen={docsOpen}
+            openDocs={() => (docsOpen ? closeDocs() : openDocs())}
             share={share}
             comparing={comparing}
             compare={toggleComparison}
@@ -763,8 +883,14 @@ export default function App() {
               <button onClick={toggleCine}>
                 <kbd>H</kbd>Modo cine
               </button>
+              <button onClick={() => (docsOpen ? closeDocs() : openDocs())}>
+                <kbd>G</kbd>Guía
+              </button>
             </div>
             <div className="mobile-shortcuts">
+              <button onClick={() => (docsOpen ? closeDocs() : openDocs())}>
+                <BookOpen size={13} /> Guía
+              </button>
               <button onClick={() => setPaused((v) => !v)}>
                 {paused ? <Play size={13} /> : <Pause size={13} />} {paused ? 'Reanudar' : 'Pausar'}
               </button>
@@ -772,6 +898,14 @@ export default function App() {
           </footer>
         </>
       )}
+      <DocsModal
+        open={docsOpen}
+        close={closeDocs}
+        presetName={preset.name}
+        settings={settings}
+        probeRadius={probeFrame?.radius ?? clock.probe.radius}
+        runDemo={runDocDemo}
+      />
     </main>
   )
 }
